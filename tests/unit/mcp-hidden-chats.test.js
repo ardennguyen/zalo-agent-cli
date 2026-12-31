@@ -13,7 +13,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
+import { initDb, insertMessage, upsertBoardItem, upsertReminder, upsertThread } from "../../src/core/db.js";
+import { CONVERSATION_ACTIONS } from "../../src/mcp/actions-conversation.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { SecurePage, setSecurePage } from "../../src/core/secure-page.js";
@@ -46,6 +47,9 @@ before(async () => {
             raw_data: "{}",
         });
     }
+    const [threadId, threadType] = [HIDDEN, "group"];
+    upsertReminder({ id: `${HIDDEN}:r1`, reminderId: "r1", threadId, threadType });
+    upsertBoardItem({ threadId, threadType, boardType: 3, itemId: "31", title: "Poll" });
     page = new SecurePage({ accountId: OWN });
     await page.ensureServed();
     setSecurePage(page);
@@ -167,6 +171,7 @@ describe("every MCP path, by hiddenChats policy", () => {
                 ["zalo_get_messages", { threadId: HIDDEN }],
                 ["zalo_read", { name: "last-seen", args: { oneone: [HIDDEN] } }],
                 ["zalo_read", { name: "translate", args: { msgId: "2001" } }],
+                ["zalo_read", { name: "last-messages", args: { items: { [HIDDEN]: "0" } } }],
             ]) {
                 const r = await t.call(tool, args);
                 // Under include the call goes on to Zalo (which this stand-in session may not answer); otherwise
@@ -176,6 +181,48 @@ describe("every MCP path, by hiddenChats policy", () => {
                     assert.equal(r.isError, true, `${tool} on a hidden thread under ${hiddenChats}: ${r.text}`);
                     assert.match(r.text, /hidden chats/);
                 }
+            }
+        });
+
+        it(`${hiddenChats}: a conversation's board, members, settings and media`, async () => {
+            const convers = [HIDDEN, VISIBLE].map((destId) => ({ destId, isGroup: 0, ttl: 1, isActor: 1 }));
+            const conversations = [HIDDEN, `g${HIDDEN}`, VISIBLE];
+            const answers = {
+                getAutoDeleteChat: { convers },
+                getLabels: { labelData: [{ id: 1, text: "Work", conversations }], version: 1 },
+            };
+            const t = tools({ config: { hiddenChats }, answers });
+            for (const [tool, args] of [
+                ["zalo_reminder", { action: "list", threadId: HIDDEN, threadType: "group" }],
+                ["zalo_reminder", { action: "info", reminderId: "r1" }],
+                ["zalo_reminder", { action: "responses", reminderId: "r1" }],
+                ["zalo_poll", { action: "info", pollId: "31" }],
+                ["zalo_note", { action: "list", groupId: HIDDEN }],
+                ["zalo_note", { action: "list", threadId: HIDDEN }],
+                ["zalo_get_group_members", { groupId: HIDDEN }],
+                ["zalo_group", { action: "info", groupId: HIDDEN }],
+                ["zalo_group", { action: "pending", groupId: HIDDEN }],
+                ["zalo_view_media", { msgId: "2001" }],
+                ["zalo_cloud", { action: "plan", threadIds: [HIDDEN] }],
+                ["zalo_read", { name: "noise-ids", args: { ids: [HIDDEN] } }],
+            ]) {
+                t.calls.length = 0;
+                const r = await t.call(tool, args);
+                const what = `${tool} ${args.action ?? args.name ?? ""}`;
+                if (shows) assert.doesNotMatch(r.text, /hidden chats/, what);
+                else {
+                    assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/, what);
+                    assert.deepEqual(t.calls, [], `${what}: nothing is asked`);
+                }
+            }
+            for (const [tool, args] of [
+                ["zalo_conversation", { action: "auto_delete_status" }],
+                ["zalo_label", { action: "list" }],
+            ]) {
+                const r = await t.call(tool, args);
+                assert.equal(r.isError, false, r.text);
+                assert.equal(r.text.includes(HIDDEN), shows, tool);
+                assert.equal(r.text.includes(VISIBLE), true, tool);
             }
         });
 
@@ -310,6 +357,38 @@ describe("zalo_conversation's hidden-chat actions over stateless HTTP", () => {
         });
         assert.equal(done.isError, false, done.text);
         assert.equal(t.calls.includes("setHiddenConversations"), true);
+    });
+
+    it("hide and unhide: a group named with Zalo's letter is hidden, and shown, at once", async () => {
+        const set = hiddenChatsFor(OWN, { stateDir: ROOT });
+        const calls = [];
+        const ctx = {
+            api: {
+                getHiddenConversations: async () => RAW,
+                setHiddenConversations: async (...args) => calls.push(args),
+            },
+            config: { allowPinArgument: true },
+            ownId: () => OWN,
+            hidden: () => set,
+            securePage: () => page,
+            threadType: () => 1,
+            threadTypeName: () => "group",
+        };
+        const GROUP = "2000000000000000005";
+        const a = { threadIds: [`g${GROUP}`], pin: PIN };
+        await CONVERSATION_ACTIONS.hide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(`g${GROUP}`)], [true, true]);
+        // The PIN step reads Zalo's list again, which has the group by now.
+        ctx.api.getHiddenConversations = async () => ({
+            ...RAW,
+            threads: [...RAW.threads, { thread_id: GROUP, is_group: 1 }],
+        });
+        await CONVERSATION_ACTIONS.unhide.run(a, ctx, {});
+        assert.deepEqual([set.isHidden(GROUP), set.isHidden(HIDDEN)], [false, true]);
+        assert.deepEqual(
+            calls.map(([hidden]) => hidden),
+            [true, false],
+        );
     });
 
     it("hidden_pin: the page changes the PIN itself; the ticket only reports it", async () => {

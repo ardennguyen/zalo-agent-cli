@@ -197,6 +197,31 @@ describe("the phone's copy of a message that came live", () => {
         assert.doesNotMatch(row(2).raw_data, /hello/);
     });
 
+    it("a copy without the words, the kind or the time takes none of them from the row", () => {
+        const href = "https://photo-stal-1.zdn.invalid/1.jpg";
+        const content = { href, thumb: href, params: "{}", title: "" };
+        put(1, { ...classifyLiveMessage(live(1, { msgType: "chat.photo", content })), text: "a caption" }, BEN);
+        const before = row(1);
+        const bare = { src: "sync-v2", msgStatus: 5 };
+        const at = { msgId: before.msgId, threadId: GROUP, senderId: BEN, senderName: "Ben", raw_data: bare };
+        insertMessage({ ...at, text: "", type: "type_99", timestamp: 0, has_attachment: false });
+        insertMessage({ ...at, text: "[photo]", type: "text", timestamp: null, has_attachment: false });
+        const after = row(1);
+        for (const k of ["text", "text_norm", "type"]) assert.equal(after[k], k === "type" ? "photo" : before[k], k);
+        assert.deepEqual([after.has_attachment, after.timestamp], [1, before.timestamp]);
+        // Words the copy does have are taken.
+        insertMessage({ ...at, text: "new words", type: "photo", timestamp: TS + 1, has_attachment: true });
+        assert.equal(row(1).text, "new words");
+    });
+
+    it("a message read back from the group's store counts as received live", () => {
+        storeHistoryMessage({ threadId: GROUP, type: 1, data: live(1) }, { src: "group-cloud" });
+        assert.equal(parseRawData(row(1).raw_data).src, "group-cloud");
+        putCopy(1);
+        assert.equal(tagged(1)[0].userId, ANN);
+        assert.equal(parseRawData(row(1).raw_data).src, "group-cloud");
+    });
+
     it("a message read again from Zalo tells whose the ids of the stored copy are", () => {
         putCopy(1);
         storeHistoryMessage({ threadId: GROUP, type: 1, data: live(1) });

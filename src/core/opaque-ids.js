@@ -129,7 +129,7 @@ export function onWantedIds(fn) {
 }
 
 /** A record made by a device of this account itself: it carries user ids. */
-const OWN_SOURCES = new Set(["listen", "offline", "history"]);
+const OWN_SOURCES = new Set(["listen", "offline", "history", "group-cloud"]);
 const given = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 
 /**

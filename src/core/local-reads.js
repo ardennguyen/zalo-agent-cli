@@ -35,7 +35,7 @@ export const readMessageId = (name, args) => (MESSAGE_READS.has(name) && args?.m
 export function readConversations(name, args) {
     const msgId = readMessageId(name, args);
     const threadId = msgId ? getMessageById(msgId)?.threadId : null;
-    return [...readThreadIds(args), ...(threadId ? [String(threadId)] : [])];
+    return [...readThreadIds(args, name), ...(threadId ? [String(threadId)] : [])];
 }
 
 registerLocalRead("voice-transcript", (a, api) =>

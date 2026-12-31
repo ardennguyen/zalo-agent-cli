@@ -9,11 +9,15 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Security
+
+- **Unless `hiddenChats` is `include`, nothing can be sent or changed in a hidden chat over MCP:** it is refused as reading
+  it is. Hiding and showing a chat, and `zalo_sync`, work as before. A zCloud cleanup leaves the items of hidden chats alone.
+- **A friend request with words, a raw recall of several messages, and the inbox's `assistant`, `handoff` and `brief`** follow
+  the setting too.
+
 #### Added
 
-- **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
-  `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
-  Left out while it is not known; `detail` always says it.
 - **An HD photo can be kept twice** (policy `media.photos: "both"`; off by default): the standard picture as a JPEG that any
   device can show, and beside it the HD one as JPEG XL. `zalo_view_media` with `deliver: "link"` then gives the HD copy
   (`hd: true`), and `size: "standard"` the other; `msg media --hd` on the command line. It takes more storage (docs/configuration.md).
@@ -24,7 +28,6 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   choice that deletes nothing and says what Zalo or zCloud still has and what would be lost for good; the deletion of exactly
   that list, which can be stopped and goes on after a restart; and a ZIP of it first, in parts of 2 GB kept for 24 hours.
   Messages and their text stay and show `mediaCleaned: {at, by, from}` in `zalo_get_history`.
-- **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
 - **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
   Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message
   goes to Zalo only when a person or a tool asks for exactly that message; the translation is stored nowhere. Only where
@@ -71,6 +74,32 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 #### Fixed
 
+- **A photo whose address is dead is fetched from its other one** (HD, or the JPEG for the JPEG XL), before it counts as gone.
+- **A tag that comes from the phone without any id names its person too:** it is matched by its name among the group's
+  members, and one that names everybody counts as `@All`. A person told only by a name is a guess: the mention says
+  `byName: true` and never counts as a mention of the account, each message is compared with the group's members anew, and a
+  member who was seen joining after the message is not taken.
+
+## [4.10.3] — 2026-12-31
+
+#### Security
+
+- **Ids are read the same way everywhere, and an id written in an unusual way is refused with `BAD_ID`.** Before, such an id could get past a conversation hold or the hidden-chats setting.
+- **A message, reminder, poll or note is always checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. Before, an agent limited to one
+  conversation could view media or a reminder of another by naming its own beside it.
+- **Reminders, polls, notes, group info and members, labels, auto-delete, the zCloud index, the search history and `mcp wait` follow the hidden-chats setting**, as message history does. The
+  raw label calls and the search history follow it too when Zalo sends the list as text.
+- If agents limited to some conversations, a conversation hold or the hidden-chats setting matter to you, update. Nothing has to be configured.
+
+#### Added
+
+- **How a sticker moves** (`motion`: `url`, `frames`, `frameMs`, `animated`, or null for one that stays still) in the
+  `sticker` of a message and in the lists of `zalo_sticker` (`search` with `details`, `suggest`, `pack`, `recent`, `detail`).
+  Left out while it is not known; `detail` always says it.
+- **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
+
+#### Fixed
+
 - **A daemon of a large account no longer stands still for seconds when its conversations are listed**, above all with its
   data on a network file system, where every statement outside a transaction locks the file over the network.
   `zalo_list_conversations` over all of 5,000 conversations made 23,750 of them in one go; it now takes the lock about 30
@@ -84,18 +113,16 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   time limit is reported as a timeout, not as "Failed to parse response data". Nothing is sent twice.
 - **A message whose request never left this machine** (no connection to Zalo) is reported as `SEND_NOT_STARTED` and no longer
   as `unsure`, and its `clientId` may be used again.
-- **A photo whose address is dead is fetched from its other one** (HD, or the JPEG for the JPEG XL), before it counts as gone.
 - **Tags and quotes of messages from the phone name their person again.** The phone does not send user ids but ids of its
   own; only the sender's was translated, so `mentions[].userId`, `replyTo.senderId` and the user of a contact card were null
   in every synced message, and a tag of the account was missing from its unread mentions and the `mentions` list. They are
   translated now, also in messages already stored, without a new sync: the daemon asks Zalo whose they are in the
   background. Where Zalo does not tell, a tag takes the group's member of exactly its name when there is only one, else it
-  stays null. A tag that comes from the phone without any id is matched by its name in the same way, and one that names
-  everybody counts as `@All`. A person told only by a name is a guess: the mention says `byName: true` and never counts as
-  a mention of the account, each message is compared with the group's members anew, and a member who was seen joining
-  after the message is not taken.
+  stays null.
 - **A sync no longer takes from a message what its live copy said**: the user ids, the urgency, whether it counts as
   unread, and what a read receipt needs.
+- **Saving a label list or the search history keeps the hidden chats that are in it.** A search history in a form the server does not know is not overwritten.
+- **A message restored from the phone no longer loses its text, type, time or attachment mark** when the phone's copy lacks them.
 - **`zalo_coverage` over MCP** failed for a client that checks answers: its `unknown` is a list of sentences, and the
   output schema said objects.
 - **Messages Zalo withholds between two stored stretches of a group are told.** Where Zalo serves nothing older than this
@@ -2550,7 +2577,8 @@ npm install -g @ardennguyen/zalo-agent-cli@2.0.0
 
 Commands, flags and defaults: `skill/references/command-reference.md`. Operating it on a server: `docs/deployment.md`.
 
-[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.2...v3.0-dev
+[Unreleased]: https://github.com/ardennguyen/zalo-agent-cli/compare/v4.10.3...v3.0-dev
+[4.10.3]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.3
 [4.10.2]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.2
 [4.10.1]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.1
 [4.10.0]: https://github.com/ardennguyen/zalo-agent-cli/releases/tag/v4.10.0

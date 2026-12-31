@@ -248,6 +248,51 @@ describe("the Behaviour rules on the tools that act in a conversation", () => {
         assert.deepEqual(calls, [["votePoll", "41"]]);
     });
 
+    it("a message or a reminder is in its own conversation, whatever conversation is named beside it", async () => {
+        const { call, calls } = await tools();
+        // Of a conversation the caller may not read, named beside one it may.
+        const theirs = { msgId: "7100000000002", threadId: MINE };
+        for (const [tool, args] of [
+            ["zalo_view_media", theirs],
+            ["zalo_react", { ...theirs, reaction: ":>" }],
+            ["zalo_undo", { ...theirs, dryRun: true }],
+            ["zalo_reminder", { action: "info", reminderId: "r9", threadId: MINE }],
+            ["zalo_reminder", { action: "responses", reminderId: "r9", threadId: MINE }],
+        ])
+            assert.equal(outside(await call(tool, args)), true, `${tool} ${args.action ?? ""}`);
+        // One nobody here knows: Zalo is asked by its id alone, so the conversation beside it proves nothing.
+        const unknown = await call("zalo_reminder", { action: "info", reminderId: "r77", threadId: MINE });
+        assert.match(unknown.error ?? "", /reminder r77 is not known/);
+        assert.deepEqual(calls, []);
+    });
+
+    it("a call that names another conversation than the one of what it names is refused, the owner's too", async () => {
+        const { call, calls } = await tools({ who: OWNER_KEY, forMsgId: null });
+        const other = { msgId: "7100000000002", threadId: MINE };
+        for (const [tool, args] of [
+            ["zalo_view_media", other],
+            ["zalo_react", { ...other, reaction: ":>" }],
+            ["zalo_undo", { ...other, dryRun: true }],
+            ["zalo_delete_message", { ...other, dryRun: true }],
+            ["zalo_note", { action: "star", msgIds: ["7100000000002"], threadId: MINE }],
+            ["zalo_conversation", { action: "report", threadId: MINE, msgIds: ["7100000000002"], reason: "spam" }],
+            ["zalo_send_message", { threadId: MINE, text: "x", format: "plain", quoteMsgId: "7100000000002" }],
+            ["zalo_reminder", { action: "info", reminderId: "r9", threadId: MY_GROUP }],
+            ["zalo_poll", { action: "info", pollId: "42", groupId: MY_GROUP }],
+        ]) {
+            const r = await call(tool, args);
+            assert.match(r.error ?? "", /^Error: WRONG_CONVERSATION: /, `${tool} ${args.action ?? ""}`);
+            assert.doesNotMatch(r.error, new RegExp(`${OTHERS}|${OTHER_GROUP}`), "where it is is not said");
+        }
+        assert.deepEqual(calls, []);
+        // In its own conversation, or with none named, as before.
+        const right = { reminderId: "r9", action: "info" };
+        assert.equal((await call("zalo_reminder", { ...right, threadId: `g${OTHER_GROUP}` })).error, undefined);
+        assert.equal((await call("zalo_reminder", right)).error, undefined);
+        const react = { msgId: "7100000000002", threadId: OTHERS, reaction: ":>" };
+        assert.equal((await call("zalo_react", react)).error, undefined);
+    });
+
     it("naming no message: an agent's key or OAuth sign-in acts as the owner, any conversation and My Documents", async () => {
         for (const who of [DEV, DEV_OAUTH, OWNER_KEY]) {
             const free = await tools({ forMsgId: null, who });

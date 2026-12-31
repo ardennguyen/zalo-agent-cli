@@ -14,6 +14,7 @@ import { getActive } from "../core/accounts.js";
 import { getAccountDbPath } from "../core/credentials.js";
 import { initDb } from "../core/db.js";
 import { TranslateError } from "../core/translate.js";
+import { IdError, sameRawIds } from "../core/same-ids.js";
 import { addHiddenOptions, hiddenAccess, PIN_REQUIRED_EXIT_CODE } from "../utils/hidden-access.js";
 
 /**
@@ -25,7 +26,8 @@ import { addHiddenOptions, hiddenAccess, PIN_REQUIRED_EXIT_CODE } from "../utils
  * @param {string} name - its name, for messages
  * @param {{args?: string, arg?: string[]}} opts
  * @returns {Record<string, any>}
- * @throws {ReadUsageError} for JSON that is not JSON, an `--arg` with no `=`, or a number that is not one
+ * @throws {ReadUsageError} for JSON that is not JSON, an `--arg` with no `=`, a number that is not one, or an id that is
+ *   not one
  */
 export function argsFromDef(def, name, opts) {
     let args = {};
@@ -77,7 +79,12 @@ export function argsFromDef(def, name, opts) {
             args[key] = raw;
         }
     }
-    return args;
+    // The ids in one form, before anything looks at them.
+    try {
+        return sameRawIds(args, name);
+    } catch (e) {
+        throw e instanceof IdError ? new ReadUsageError(e.message) : e;
+    }
 }
 
 /**

@@ -1794,7 +1794,7 @@ export function createRouterRuntime({
                     `message ${named.unknown} (forMsgId) is not known here; name the msgId of a message you were ` +
                     "given. Nothing was done.",
             };
-        const t = threadId === null || threadId === undefined ? null : String(threadId);
+        const t = threadId === null || threadId === undefined ? null : String(threadId).trim();
         // A person has the conversation: only people write there, and an AI only when the owner calls it himself.
         const hold = need === "read" || local || who?.unmarked === true ? null : heldNow(t);
         if (hold && !ownerCalls(named.sender))

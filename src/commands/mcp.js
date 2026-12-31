@@ -173,7 +173,7 @@ import {
     resolveWebhookUrl,
 } from "../mcp/mcp-config.js";
 import { purgeDeadDeliveries, startWebhookDelivery } from "../core/webhook-outbox.js";
-import { batchParams, waitResult, MAX_SETTLE_MS } from "../mcp/wait-result.js";
+import { channelWait, MAX_SETTLE_MS } from "../mcp/wait-result.js";
 import { createDaemonHealth, describeHealth } from "../core/daemon-health.js";
 import { describeSessionExpiry, sessionExpiryFor } from "../core/session-expiry.js";
 import {
@@ -1079,6 +1079,8 @@ export function registerMCPCommands(program) {
                         }),
                     )
                     .filter(Boolean);
+            /** Whether a conversation is a hidden chat the policy leaves out. */
+            const isHiddenChat = (id) => hiddenPolicy.mode !== "include" && hidden.isHidden(id);
             // The one-time secure input page (src/core/secure-page.js): this process's account, and, over --http,
             // the public address a person's browser reaches it at.
             const securePage = getSecurePage().configure({
@@ -1361,6 +1363,7 @@ export function registerMCPCommands(program) {
                                 (await renewal.handle(req, res)) || (await qrPage.handle(req, res)),
                         },
                         hiddenEvents,
+                        isHidden: isHiddenChat,
                         mediaLinks,
                         trustedProxies,
                         localPeers: localPeerList(resolveLocalPeers({ config, accountId: activeAcc.ownId })).peers,
@@ -2889,48 +2892,13 @@ export function registerMCPCommands(program) {
                                 ensureServed: ensureMediaServed,
                                 policy: mediaPolicy,
                             }),
-                        onWait: async (params, signal) => {
-                            const cleanThreadId =
-                                typeof params?.threadId === "string" && params.threadId.trim()
-                                    ? params.threadId.trim()
-                                    : null;
-                            const consumer =
-                                typeof params?.consumer === "string" && params.consumer.trim()
-                                    ? params.consumer.trim()
-                                    : undefined;
-                            const clampedSec = Math.max(1, Math.min(300, Number(params?.timeoutSec) || 55));
-                            const explicitSince =
-                                typeof params?.since === "number" && Number.isFinite(params.since)
-                                    ? params.since
-                                    : undefined;
-                            const effectiveSince =
-                                explicitSince !== undefined
-                                    ? explicitSince
-                                    : consumer
-                                      ? buffer.readCursor(consumer)
-                                      : undefined;
-                            const { messages, hasMore } = await buffer.waitForMessages({
-                                threadId: cleanThreadId,
-                                since: effectiveSince,
-                                timeoutMs: clampedSec * 1000,
-                                signal,
-                                clientEvents: params?.clientEvents === true,
-                                ...batchParams({ limit: params?.limit, settleMs: params?.settleMs }),
-                            });
-                            return waitResult({
-                                messages,
-                                hasMore,
-                                cursorWhenEmpty: Math.max(
-                                    effectiveSince ?? 0,
-                                    Number(buffer._globalCursor) || 0,
-                                    buffer.readCursor(consumer),
-                                ),
-                                decorate: (msg) => {
-                                    const threadName = nameCache?.get(String(msg.threadId || ""))?.name || null;
-                                    return { ...msg, ...(threadName ? { threadName } : {}) };
-                                },
-                            });
-                        },
+                        onWait: (params, signal) =>
+                            channelWait(params, signal, {
+                                buffer,
+                                hiddenEvents,
+                                isHidden: isHiddenChat,
+                                threadName: (id) => nameCache?.get(id)?.name || null,
+                            }),
                         onMarkRead: async (params) => {
                             const cursorNum = Number(params?.cursor);
                             if (!Number.isInteger(cursorNum) || cursorNum < 0) {

@@ -8,7 +8,7 @@ import { createApiKeyChecker, sweepApiKeys } from "../core/api-keys.js";
 import { recordRemovals, startAccessCleanup } from "../core/access-removals.js";
 import express from "express";
 import { renderPrometheus } from "../core/daemon-health.js";
-import { batchParams, waitResult } from "./wait-result.js";
+import { batchParams, waitRefusal, waitResult } from "./wait-result.js";
 import { DEBUG_MARK } from "../core/log-sink.js";
 import { priv } from "../core/log-privacy.js";
 import https from "https";
@@ -47,12 +47,12 @@ const pkg = {
  * Create HTTP or HTTPS MCP server with optional bearer token and OAuth 2.0 auth.
  * @param {Function} registerToolsFn - Registers tools on a McpServer instance
  * @param {object} deps - { api, buffer, filter, config, nameCache, accountDir, stageLock, syncJobs, health,
- *   securePage, qrPage, hiddenEvents }
+ *   securePage, qrPage, hiddenEvents, isHidden }
  *   (`health` is the daemon's ./core/daemon-health.js object: behind /health, /ready, /status and /metrics;
  *   `securePage` serves the one-time input page at /zalo/secure/<token>, src/core/secure-page.js; `qrPage` the
  *   one-time QR login page at /zalo/qr/<token>, src/utils/qr-http-server.js; `hiddenEvents`
- *   applies the hiddenChats policy to /events/wait's messages; `presence` is the daemon's on-demand presence,
- *   src/core/daemon-presence.js: every tool call and every /events/wait goes through it; `leases` its CRM lease
+ *   applies the hiddenChats policy to /events/wait's messages and `isHidden` to the conversation it names;
+ *   `presence` is the daemon's on-demand presence, src/core/daemon-presence.js: every tool call and every /events/wait goes through it; `leases` its CRM lease
  *   routes under /zalo/presence; `oauthApprover` returns approverFor's answer for the OAuth approve page,
  *   src/core/approval.js: by default the approver password of `accountDir`)
  * @param {number} port
@@ -521,6 +521,8 @@ export function createHTTPServer(registerToolsFn, deps, port, authToken, host = 
         const timeoutSec = Number.isFinite(rawTimeout) && rawTimeout > 0 ? Math.min(rawTimeout, 300) : 60;
         const threadId =
             typeof req.query.threadId === "string" && req.query.threadId.trim() ? req.query.threadId.trim() : null;
+        const refused = waitRefusal(threadId, deps.isHidden);
+        if (refused) return res.status(refused.status).json({ error: refused.error, code: refused.code });
         const sinceRaw = req.query.since !== undefined ? Number(req.query.since) : undefined;
         const since = Number.isFinite(sinceRaw) ? sinceRaw : undefined;
 

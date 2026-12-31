@@ -10,10 +10,17 @@ import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
-import { getMessages, initDb, markMessageRecalled, purgeMessagesThrough, recordSyncGap } from "../../src/core/db.js";
+import {
+    getMessages,
+    initDb,
+    insertMessage,
+    markMessageRecalled,
+    purgeMessagesThrough,
+    recordSyncGap,
+} from "../../src/core/db.js";
 import { galleryPage, resetGalleries } from "../../src/core/gallery.js";
 import { cachedAround } from "../../src/core/history-fetch.js";
-import { REFUSED_MS, holeAbove, holeBelow, holesOf } from "../../src/core/history-holes.js";
+import { REFUSED_MS, holeAbove, holeBelow, holesOf, passedHoles } from "../../src/core/history-holes.js";
 import { storeHistoryMessage } from "../../src/core/live-store.js";
 import { recordRestoreSuccess } from "../../src/core/sync-v2/index.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
@@ -376,6 +383,71 @@ describe("reading on from an old message", () => {
             assert.deepEqual([numbers(whole), whole.note], [range(85, 95), undefined]);
         });
     }
+
+    /** Messages 55 to 64 and 90 to 100 are stored; Zalo withholds what is between. */
+    const withheld = async () => {
+        cache(90, 100);
+        zalo(100);
+        await read({ around: idAt(60) });
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        await read({ before: tsAt(90), limit: 10 });
+    };
+    const missing = (from, to) =>
+        passedHoles(GID, tsAt(from), tsAt(to)).map((h) => [h.from.id, h.to.id].map((id) => Number(id) - 8300000000000));
+
+    it("between messages that came into a withheld place one by one others may be missing too", async () => {
+        await withheld();
+        cache(70, 70);
+        cache(80, 80);
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 80],
+            [80, 90],
+        ]);
+        // A sync that reached into it brought all from there on.
+        cache(76, 89);
+        recordRestoreSuccess({ from: tsAt(75) }, { now: tsAt(200) });
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 76],
+        ]);
+    });
+
+    it("a withheld place is split at a bounded number of messages; a sync still settles what it brought", async () => {
+        cache(300, 310);
+        zalo(310);
+        await read({ around: idAt(60) });
+        fake.route("/api/cm/getrecentv2", () => page([], { hasMore: 1, isFiltered: 1 }));
+        await read({ before: tsAt(300), limit: 10 });
+        cache(100, 299);
+        const places = missing(64, 300);
+        assert.ok(places.length <= 51, `${places.length} places`);
+        assert.deepEqual([places[0], places.at(-1)[1]], [[64, 100], 300]);
+        recordRestoreSuccess({ from: tsAt(200) }, { now: tsAt(400) });
+        assert.deepEqual(missing(200, 300), []);
+        assert.equal(missing(64, 200).at(-1)[1], 200);
+    });
+
+    it("a withheld place next to many rows made here is read like any other", async () => {
+        await withheld();
+        cache(70, 70);
+        for (let i = 0; i < 25; i++)
+            insertMessage({
+                msgId: `ge:${GID}:${i}`,
+                threadId: GID,
+                senderId: "0",
+                text: "event",
+                type: "group_event",
+                timestamp: tsAt(71) + i,
+                raw_data: {},
+            });
+        const r = await read({ around: idAt(90), limit: 11, scan: 0 });
+        assert.equal(r.error, undefined);
+        assert.deepEqual(missing(64, 90), [
+            [64, 70],
+            [70, 90],
+        ]);
+    });
 
     it("a page Zalo cut at this login ends a stretch, also when all of it was held", async () => {
         cache(10, 20); // from an earlier login

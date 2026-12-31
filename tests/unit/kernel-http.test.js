@@ -424,6 +424,37 @@ describe("httpRequest: timeout", () => {
         });
     });
 
+    it("requests ended by one abort keep apart whether each had left", async () => {
+        const { Agent, fetch: fetchOf } = await import("undici");
+        const dispatcher = new Agent({ connect: () => {} });
+        const { ctx } = session();
+        ctx.options.polyfill = (u, init) => fetchOf(u, { ...init, dispatcher });
+        const post = { method: "POST", body: "x=1" };
+        await slow(5000, async (own, url) => {
+            const stop = new AbortController();
+            const both = Promise.allSettled([
+                httpRequest(own, `${url}/a`, { ...post, signal: stop.signal }),
+                httpRequest(ctx, "http://h.zalo.invalid/api/x", { ...post, signal: stop.signal }),
+            ]);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            stop.abort();
+            const [left, waited] = (await both).map((r) => r.reason);
+            assert.deepEqual([left.name, waited.name], ["AbortError", "AbortError"]);
+            assert.equal(left.notSent, undefined);
+            assert.equal(isRefusal(left), false, "Zalo may have taken it");
+            assert.equal(waited.notSent, true);
+            assert.equal(isRefusal(waited), true);
+            assert.equal(waited.cause?.name, "AbortError");
+        });
+    });
+
+    it("what is no address is refused before the time starts to run", async () => {
+        const { ctx, seen } = session();
+        await assert.rejects(httpRequest(ctx, "not-a-url", { timeoutMs: 20 }), { code: "ERR_INVALID_URL" });
+        assert.equal(seen.length, 0);
+        await new Promise((resolve) => setTimeout(resolve, 60)); // a timer left behind would throw here
+    });
+
     it("one that never comes is still a timeout after a stall", async () => {
         const { ctx, seen } = session(hang);
         const p = httpRequest(ctx, "https://h.zalo.me/a", { timeoutMs: 20 });

@@ -1,13 +1,15 @@
 /** Ids are read the same way everywhere (src/core/same-ids.js). Every id is invented. */
-import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
+import { assertSandboxed } from "../helpers/sandbox.js";
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
+import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { IdError, conversationKey, oneId, sameIds, sameRawIds } from "../../src/core/same-ids.js";
 import { readThreadIds } from "../../src/core/hidden-chats.js";
 import { argsFromOptions } from "../../src/commands/read.js";
 import { ReadUsageError } from "../../src/zalo/reads.js";
 
-before(() => assertSandboxed(SANDBOX_CONFIG_DIR));
+before(() => assertSandboxed(CONFIG_DIR));
 
 describe("one id", () => {
     it("ordinary ids stay as they are, numbers too", () => {
@@ -16,6 +18,16 @@ describe("one id", () => {
         assert.equal(oneId(undefined, "threadId"), undefined);
         assert.equal(oneId(null, "threadId"), null);
         assert.equal(oneId("\t1001\n", "threadId"), "1001");
+    });
+
+    it("a text longer than any id is refused at once", () => {
+        assert.equal(oneId("1".repeat(256), "threadId"), "1".repeat(256));
+        assert.throws(() => oneId("1".repeat(257), "threadId"), IdError);
+        const from = performance.now();
+        const long = `${"1".repeat(40_000)}x`;
+        assert.throws(() => oneId(long, "threadId"), IdError);
+        assert.throws(() => sameRawIds({ items: { [long]: "0" } }), IdError);
+        assert.ok(performance.now() - from < 1000);
     });
 
     it("what is not one id is refused, with the argument's name", () => {

@@ -290,6 +290,19 @@ describe("a wait and the account's hidden chats", () => {
         const none = await channelWait({ since: 3 }, undefined, deps(buffer));
         assert.deepEqual([none.status, none.cursor], ["timeout", 9], "the cursor moves past one left out");
     });
+
+    it("a limited batch that is all left out moves the cursor past itself only", async () => {
+        const buffer = new MessageBuffer();
+        fill(buffer, 1, "77");
+        fill(buffer, 1, "5");
+        const first = await channelWait({ since: 0, limit: 1, timeoutSec: 1 }, undefined, deps(buffer));
+        assert.equal(first.status, "timeout");
+        const next = await channelWait({ since: first.cursor, limit: 1, timeoutSec: 1 }, undefined, deps(buffer));
+        assert.deepEqual(
+            next.messages.map((m) => m.threadId),
+            ["5"],
+        );
+    });
 });
 
 describe("GET /events/wait", () => {

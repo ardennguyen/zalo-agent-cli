@@ -228,6 +228,20 @@ subscribe("undici:client:sendHeaders", ({ request }) => {
 });
 
 /**
+ * The error of a request that never left, marked `notSent`. A caller's own abort gives one reason to every request it
+ * ends, also to those that left: this one gets an error of its own, with that reason as its cause.
+ */
+function unsent(why, callerSignal) {
+    let own = why;
+    if (callerSignal?.aborted) {
+        own = new Error(why.message || "The request was aborted", { cause: why });
+        own.name = why.name || "AbortError";
+    }
+    own.notSent = true;
+    return own;
+}
+
+/**
  * The time limit of a request, as an abort signal. A timer that fires late means that the event loop stood still: timers
  * run before sockets are read, so an answer that lies ready would be thrown away as "no answer". Then the request goes
  * on for {@link GRACE_MS}, or for the whole time again when it has not left yet; it is never sent again. One that leaves
@@ -296,6 +310,17 @@ export async function httpRequest(ctx, url, init = {}) {
     if (!ctx.cookie) ctx.cookie = newJar();
     const fetchFn = ctx.options?.polyfill ?? globalThis.fetch;
 
+    const callerHeaders = lowerHeaders(givenHeaders);
+    let method = String(givenMethod).toUpperCase();
+    let body = givenBody;
+    let current = String(url);
+    new URL(current); // throws for what is no address
+    let headers = headersFor(ctx, current, method, body, callerHeaders, kind);
+    const initiator = headers.referer ?? null;
+    const initiatorOrigin = initiator ? new URL(initiator).origin : null;
+    let site = relation(initiatorOrigin, current);
+
+    // The time runs from here: nothing above can fail and leave a timer behind.
     /** @type {Trip} */
     const trip = { left: null, onLeft: null };
     const deadline =
@@ -316,15 +341,6 @@ export async function httpRequest(ctx, url, init = {}) {
             ? AbortSignal.any([callerSignal, deadline.signal])
             : (deadline?.signal ?? callerSignal);
 
-    const callerHeaders = lowerHeaders(givenHeaders);
-    let method = String(givenMethod).toUpperCase();
-    let body = givenBody;
-    let current = String(url);
-    let headers = headersFor(ctx, current, method, body, callerHeaders, kind);
-    const initiator = headers.referer ?? null;
-    const initiatorOrigin = initiator ? new URL(initiator).origin : null;
-    let site = relation(initiatorOrigin, current);
-
     for (let hop = 0; ; hop++) {
         const req = { method, headers };
         if (signal) req.signal = signal;
@@ -336,8 +352,7 @@ export async function httpRequest(ctx, url, init = {}) {
             res = await trips.run(trip, () => fetchFn(current, req));
         } catch (e) {
             const why = deadline?.error && !callerSignal?.aborted ? deadline.error : e;
-            if (trip.left === false && why && typeof why === "object") why.notSent = true;
-            throw why;
+            throw trip.left === false && why && typeof why === "object" ? unsent(why, callerSignal) : why;
         }
         storeSetCookies(ctx.cookie, current, res);
         if (deadline && res && typeof res === "object") deadlines.set(res, deadline);

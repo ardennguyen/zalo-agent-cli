@@ -7,7 +7,7 @@ import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
-import { OPAQUE_ID, OPAQUE_IDS, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
+import { OPAQUE_ID, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -1602,25 +1602,17 @@ let knownIds = { gen: -1, map: new Map() };
 export function userOfOpaqueId(id) {
     if (!db) return null;
     if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
-    let uid = knownIds.map.get(id);
-    if (uid) return uid;
+    const known = knownIds.map.get(id);
+    if (known) return known;
+    let row;
     try {
-        uid = db.prepare("SELECT uid FROM opaque_ids WHERE id = ?").pluck().get(id);
+        row = db.prepare("SELECT uid, byName FROM opaque_ids WHERE id = ?").get(id);
     } catch {
         return null; // a database opened to be read only, before this table was made
     }
-    if (uid) knownIds.map.set(id, uid);
-    return uid || null;
-}
-
-/**
- * A stored record's text with the user ids in place of the opaque ones that are known.
- *
- * @param {string} raw
- * @returns {string}
- */
-export function withUserIds(raw) {
-    return raw.replace(OPAQUE_IDS, (id) => userOfOpaqueId(id) ?? id);
+    // One told by a name alone may be put right later, by another thread too: it is read each time.
+    if (row?.uid && !row.byName) knownIds.map.set(id, row.uid);
+    return row?.uid || null;
 }
 
 /**
@@ -1651,16 +1643,25 @@ export function rememberOpaqueIds(pairs, { byName = false } = {}) {
 }
 
 /**
- * Note ids to find out ({@link openOpaqueIds}); one that is noted or known stays as it is.
+ * Note ids to find out ({@link openOpaqueIds}); one that is known stays as it is. One noted without the conversation and
+ * the name it is tagged by gets them when they come together, and is otherwise left as it is.
  *
  * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
  */
 export function wantOpaqueIds(ids) {
     if (!db) throw new Error("Database not initialized");
-    const has = db.prepare("SELECT 1 FROM opaque_ids WHERE id = ?");
-    const fresh = ids.filter(({ id }) => OPAQUE_ID.test(id) && !has.get(id));
+    const noted = db.prepare("SELECT uid, threadId, name FROM opaque_ids WHERE id = ?");
+    const fresh = ids.filter(({ id, threadId, name }) => {
+        if (!OPAQUE_ID.test(id)) return false;
+        const row = noted.get(id);
+        return !row || Boolean(!row.uid && threadId && name && !(row.threadId && row.name));
+    });
     if (!fresh.length) return;
-    const put = db.prepare("INSERT OR IGNORE INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)");
+    const put = db.prepare(
+        `INSERT INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET threadId = excluded.threadId, name = excluded.name
+         WHERE uid IS NULL AND (threadId IS NULL OR name IS NULL) AND excluded.name IS NOT NULL`,
+    );
     runInTransaction(() => {
         for (const { id, threadId, name } of fresh) put.run(id, threadId ?? null, name ?? null);
     });
@@ -1695,6 +1696,9 @@ export function askedInVain(ids, times = 1) {
     });
 }
 
+/** Whether the ids of the messages stored before were all noted ({@link noteStoredOpaqueIds}). */
+export const storedOpaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === "1";
+
 /**
  * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
  * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
@@ -1705,7 +1709,7 @@ export function askedInVain(ids, times = 1) {
  */
 export function noteStoredOpaqueIds({ rows = 200 } = {}) {
     if (!db) throw new Error("Database not initialized");
-    if (getSyncState("opaqueIdsNoted") === "1") return false;
+    if (storedOpaqueIdsNoted()) return false;
     const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
     const page = thread
         ? db
@@ -1748,7 +1752,7 @@ export function noteStoredOpaqueIds({ rows = 200 } = {}) {
             clearSyncState("opaqueIdsCursor");
         }
     });
-    return getSyncState("opaqueIdsNoted") !== "1";
+    return !storedOpaqueIdsNoted();
 }
 
 /** Remember that a message was stored without its text. */

@@ -210,7 +210,9 @@ export const CLOUD_ACTIONS = {
                 byConversation: a.top ? r.byConversation.slice(0, a.top) : r.byConversation,
                 e2eeItems: r.excluded.e2ee,
                 ...(r.matched + r.excluded.e2ee === 0 && {
-                    note: "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
+                    note: index.left
+                        ? HIDDEN_LEFT_OUT
+                        : "The local zCloud index is empty: zalo_sync stage 'cloud' fills it.",
                 }),
             };
         },

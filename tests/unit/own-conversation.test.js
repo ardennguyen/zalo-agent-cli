@@ -135,8 +135,10 @@ describe("what a call names is looked for once", () => {
             ["zalo_reminder", { action: "info", reminderId: "r1" }],
         ]) {
             const r = await call(tool, args);
+            assert.equal(r.isError, false, r.text);
             assert.ok(r.locks <= 1, `${tool}: ${r.locks} locks`);
         }
+        assert.deepEqual(calls, ["addReaction", "getPollDetail", "getReminder"]);
     });
 
     it("many messages are one statement; the steps of a call share it, two calls do not", async () => {

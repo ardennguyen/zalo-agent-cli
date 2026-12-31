@@ -24,6 +24,8 @@ import { MEDIA_CLEANUP_ROUTE, READS, newCleanupId, sweepZips, zipDir, zipPartFil
 
 /** How long a daemon or a child may take for its answer; the work itself goes on behind it. */
 const ANSWER_MS = 60_000;
+/** How long a request waits for the child before it to end. */
+const ENDING_MS = 3000;
 const SWEEP_EVERY_MS = 10 * 60_000;
 
 const PATHS = /^\/media-(use|cleanups)(?:\/([A-Za-z0-9_-]{8,40})(?:\/(start|stop|zip)(?:\/([1-9]\d{0,4}))?)?)?$/;
@@ -96,7 +98,8 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
             };
         if (live) return live.unanswered ? null : live;
         if (isRunning(ownId)) return null;
-        const at = working.get(ownId);
+        const same = (c) => c?.id === (params.id ?? null) && c.action === params.action;
+        let at = working.get(ownId);
         if (params.action === "stop") {
             if (at?.id === params.id) {
                 at.cancel("SIGINT");
@@ -105,8 +108,13 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
             return child(ownId, { action: "get", id: params.id }).first;
         }
         if (READS.includes(params.action) && !params.measure) return child(ownId, params).first;
+        if (at && !same(at)) {
+            // One whose work is done still takes a moment to end.
+            await Promise.race([at.done, new Promise((resolve) => setTimeout(resolve, ENDING_MS))]);
+            at = working.get(ownId);
+        }
         if (at) {
-            if (at.id === params.id && at.action === params.action) return at.first;
+            if (same(at)) return at.first;
             return {
                 ok: false,
                 status: 409,

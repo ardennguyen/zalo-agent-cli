@@ -338,9 +338,9 @@ export const GUARDS = Object.freeze({
         irreversible: true,
         what: (t) =>
             t.action === "zip"
-                ? `write the files of check ${t.id} of account ${t.ownerId ?? "(active)"} unencrypted into its data ` +
+                ? `write the files of check ${t.id ?? "(no id)"} of account ${t.ownerId ?? "(active)"} unencrypted into its data ` +
                   "folder, as a ZIP that is kept for 24 hours"
-                : `delete the stored files check ${t.id} of account ${t.ownerId ?? "(active)"} lists` +
+                : `delete the stored files check ${t.id ?? "(no id)"} of account ${t.ownerId ?? "(active)"} lists` +
                   `${t.what === "again" ? ", those that can be had again" : ""}; the messages and their text stay`,
     },
     "fleet.purge": {

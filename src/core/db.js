@@ -431,6 +431,8 @@ function openAndUpgrade(dbPath, freeFirst) {
       item TEXT NOT NULL,
       PRIMARY KEY (cleanupId, n)
     ) WITHOUT ROWID;
+    -- What a list comes to, without reading its files.
+    CREATE INDEX IF NOT EXISTS idx_media_cleanup_sums ON media_cleanup_items(cleanupId, place, outcome, bytes);
 
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);

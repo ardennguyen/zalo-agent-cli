@@ -62,7 +62,7 @@ beforeEach(() => {
     daemonAsked = [];
     media = createFleetMedia({
         relay: async (_ownId, path, params) => {
-            daemonAsked.push([path, params]);
+            daemonAsked.push([path, JSON.parse(JSON.stringify(params))]); // as it goes over the channel
             return live;
         },
         startCli,

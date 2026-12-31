@@ -121,7 +121,7 @@ describe("fleet media: a stopped account", () => {
         c.onProgress({ cleanup: running });
         assert.deepEqual((await started).body, { cleanup: running });
         // The same again joins it; another one waits its turn.
-        assert.equal((await call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" })).status, 200);
+        assert.equal((await call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" })).status, 202);
         const other = await call("/media-cleanups/check-0002/start", "POST", { what: "all", by: "An" });
         assert.deepEqual([other.status, other.body.code, other.body.runningId], [409, "CLEANUP_RUNNING", ID]);
         assert.equal(children.length, 1);

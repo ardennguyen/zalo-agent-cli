@@ -151,7 +151,8 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
         if (r.use && working.get(ownId)?.action === "use") r.use.state = "measuring";
         const body = { ...r };
         delete body.ok;
-        return { status: params.action === "check" ? 202 : 200, body };
+        const goesOnBehind = params.measure || (!READS.includes(params.action) && params.action !== "zip-drop");
+        return { status: goesOnBehind ? 202 : 200, body };
     }
 
     const send = (res, { status, body }) => res.status(status).set("Cache-Control", "no-store").json(body);

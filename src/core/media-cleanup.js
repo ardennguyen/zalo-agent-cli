@@ -20,7 +20,7 @@
 import { randomBytes } from "node:crypto";
 import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { accountMCPConfig } from "../mcp/mcp-config.js";
 import { cloudProof } from "./cloud-proof.js";
@@ -596,6 +596,7 @@ export function createMediaCleanup({
                     size: main.size,
                     mtime: main.mtimeMs,
                     msgs: rows.map((r) => [String(r.msgId), r.timestamp]),
+                    threads: [...new Set(rows.map((r) => String(r.threadId)))],
                     extras,
                     hd: existsSync(hdCopyOf(file)),
                 },
@@ -701,11 +702,13 @@ export function createMediaCleanup({
         let freed = 0;
 
         const take = async (entry) => {
-            const { file, size, mtime, msgs, extras, hd } = entry.item;
+            const { file, size, mtime, msgs, threads, extras, hd } = entry.item;
             const rows = msgs.map(([msgId, timestamp]) => ({ msgId, timestamp, localPath: file }));
             const key = pathKey(file);
             const dated = rows.filter((r) => Number(r.timestamp) > 0).length;
-            if (isHidden(entry.threadId)) return "changed";
+            if (threads.some(isHidden)) return "changed";
+            // Its whole folder is away, as with a volume that is not mounted: that is no file somebody deleted.
+            if (!existsSync(dirname(file))) return "failed";
             // Another message with a date uses it by now; the remover knows those without one and those stored since.
             if ((uses.get(key) ?? (all.has(key) ? 1 : 0)) > dated || inIndex.has(key)) return "used";
             if (rec.run.what === "again") {
@@ -1097,7 +1100,7 @@ export async function mediaCleanupHere(ownId, params, { call, mediaRoot, said = 
         throw refuse("NO_DATA", "there is no message database for this account here", { status: 404 });
     const reads = READS.includes(params.action) && params.measure !== true;
     if (!reads && !acquireLock(dir))
-        throw refuse("DATA_LOCKED", "another process works on this account's data", { status: 503 });
+        throw refuse("ACCOUNT_BUSY", "another process works on this account's data", { status: 503 });
     try {
         cacheDb.initDb(file);
         const cleanup = createMediaCleanup({ ownId, mediaRoot });

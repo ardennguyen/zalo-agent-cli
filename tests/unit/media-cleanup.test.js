@@ -14,7 +14,7 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
@@ -404,6 +404,19 @@ describe("media clean-up: the deletion", () => {
         assert.throws(go, { code: "CLEANUP_EXPIRED" });
         assert.throws(() => a.get("no-such-check"), { code: "CLEANUP_NOT_FOUND" });
         assert.ok(existsSync(file));
+    });
+
+    it("a media folder that is away is no deleted file: the rows keep their pointers", async () => {
+        const a = account();
+        const file = a.add("m1", 60);
+        const r = await a.check();
+        const away = join(a.dir, "media-away");
+        renameSync(join(a.dir, "media"), away);
+        const failed = await a.start(r);
+        assert.deepEqual([failed.state, failed.run.leftWhy.failed, failed.run.gone.items], ["partial", 1, 0]);
+        assert.equal(getMessageById("m1").localPath, file);
+        renameSync(away, join(a.dir, "media"));
+        assert.equal((await a.start(r)).state, "done");
     });
 
     it("a conversation hidden after the check keeps its media", async () => {

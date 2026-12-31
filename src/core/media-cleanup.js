@@ -344,6 +344,7 @@ async function measureUse({ ownId, db, now, hidden, pause, stopped }) {
         await step();
     }
     await Promise.all(batch.map(count));
+    if (stopped()) return null;
     return { measuredAt: now, hidden: hiddenSum, threads: [...threads].map(([id, kinds]) => ({ id, kinds })) };
 }
 
@@ -397,6 +398,12 @@ export function createMediaCleanup({
     const me = String(ownId);
     let live = null; // {id, what: "check"|"run"|"zip", cancelled, sums?, promise}
     let measuring = null;
+    /** What the walks that only measure look at; {@link endWalks} ends those that run and those that wait. */
+    let walks = { ended: false };
+    const endWalks = () => {
+        walks.ended = true;
+        walks = { ended: false };
+    };
     let sweeping = null;
     let timer = null;
 
@@ -486,14 +493,17 @@ export function createMediaCleanup({
         ...viewZip(rec),
     });
 
+    const savedUse = () => {
+        try {
+            return JSON.parse(db.getSyncState(USE_KEY) ?? "null");
+        } catch {
+            return null; // measured again
+        }
+    };
+
     const viewUse = () => {
         const h = hidden();
-        let saved = null;
-        try {
-            saved = JSON.parse(db.getSyncState(USE_KEY) ?? "null");
-        } catch {
-            /* measured again */
-        }
+        const saved = savedUse();
         const state = measuring ? "measuring" : saved ? "ready" : "none";
         const out = { state, measuredAt: iso(saved?.measuredAt), ages: USE_AGES, hiddenKnown: h.known };
         const cell = (c) => ({ oldest: iso(c.oldest), byAge: c.byAge });
@@ -546,11 +556,13 @@ export function createMediaCleanup({
             });
     };
 
-    const measure = () => {
+    const measure = (mine = walks) => {
+        const stopped = () => mine.ended || !cacheDb.isDbOpen();
+        if (stopped()) return;
         measuring ??= working("measuring the media use", () =>
-            measureUse({ ownId: me, db, now: now(), hidden: hidden(), pause, stopped: () => !cacheDb.isDbOpen() }),
+            measureUse({ ownId: me, db, now: now(), hidden: hidden(), pause, stopped }),
         )
-            .then((use) => db.setSyncState(USE_KEY, JSON.stringify(use)))
+            .then((use) => use && db.setSyncState(USE_KEY, JSON.stringify(use)))
             .catch((e) => cacheDb.isDbOpen() && log(`[storage] measuring the media use failed: ${e.message}`))
             .finally(() => (measuring = null));
     };
@@ -728,6 +740,7 @@ export function createMediaCleanup({
     async function clean(rec, mine) {
         const problem = configProblem() ?? storageRulesProblem(me);
         if (problem) throw new Error(problem);
+        const after = walks;
         delete rec.code;
         delete rec.error;
         const stopped = () => mine.cancelled || !cacheDb.isDbOpen();
@@ -811,11 +824,11 @@ export function createMediaCleanup({
             return r.outcome;
         };
 
-        let after = 0;
+        let upTo = 0;
         walk: for (;;) {
-            const page = stopped() ? [] : db.cleanupItems(rec.id, { after, limit: PAGE });
+            const page = stopped() ? [] : db.cleanupItems(rec.id, { after: upTo, limit: PAGE });
             if (!page.length) break;
-            after = page[page.length - 1].n;
+            upTo = page[page.length - 1].n;
             lookAgain();
             for (const entry of page) {
                 if (stopped()) break walk;
@@ -842,10 +855,16 @@ export function createMediaCleanup({
         // A walk that began before files went would put the old figure back: let it end, then measure again.
         await usageCache?.settled().catch(() => {});
         await usageCache?.refresh().catch(() => {});
-        const usage = usageCache ? null : await measureUsageAsync(me, { mediaRoot, dbBytes: db.dbUsedBytes() });
+        let usage = null;
+        const stopWalk = () => after.ended;
+        if (!usageCache && !stopWalk()) {
+            usage = await measureUsageAsync(me, { mediaRoot, dbBytes: db.dbUsedBytes(), stopped: stopWalk });
+            // Ended early: the saved figure was dropped, and whoever needs it measures.
+            if (stopWalk()) usage = null;
+        }
         recordMediaPurge(me, { freedBytes: freed, now: now(), usage });
         // One that began before the files went is out of date.
-        void Promise.resolve(measuring).then(measure);
+        void Promise.resolve(measuring).then(() => measure(after));
     }
 
     // ---- the ZIP
@@ -1094,6 +1113,8 @@ export function createMediaCleanup({
         zip: (p) => ({ cleanup: zip(p) }),
         stop(p) {
             const rec = known(p.id);
+            // Without a daemon this process has nothing else to do: it ends, and measures nothing more.
+            if (!usageCache) endWalks();
             if (live?.id === rec.id) {
                 live.cancelled = true;
                 return { cleanup: view(rec) };
@@ -1145,12 +1166,17 @@ export function createMediaCleanup({
                 if (state === "running") go(rec);
                 else if (!revokedBy(rec)) pack(rec);
             }
+            // The last deletion ended before the use was measured again (a process that had to go).
+            const ended = Math.max(0, ...db.listMediaCleanups().map((r) => r.run?.endedAt ?? 0));
+            const { measuredAt } = savedUse() ?? {};
+            if (!live && measuredAt && measuredAt < ended) measure();
             void sweep();
             timer = setInterval(() => void sweep(), SWEEP_EVERY_MS);
             timer.unref?.();
         },
         stop() {
             clearInterval(timer);
+            endWalks();
             if (live) live.cancelled = LEAVE;
         },
         async idle() {
@@ -1207,7 +1233,7 @@ export async function mediaCleanupHere(ownId, params, { call, mediaRoot, said = 
         const answer = cleanup.serve(params);
         said(answer);
         const id = answer.cleanup?.id;
-        const stop = () => (signal.reason === LEAVE ? cleanup.stop() : id && cleanup.serve({ action: "stop", id }));
+        const stop = () => (signal.reason === LEAVE || !id ? cleanup.stop() : cleanup.serve({ action: "stop", id }));
         signal?.addEventListener("abort", stop, { once: true });
         await cleanup.idle();
         signal?.removeEventListener("abort", stop);

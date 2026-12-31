@@ -508,6 +508,53 @@ describe("media clean-up: the deletion", () => {
         assert.equal((await a.start(r)).state, "done");
     });
 
+    it("a stop while it only measures ends that at once; the next process measures again", async () => {
+        const a = account();
+        for (let i = 0; i < 6; i++) a.add(`m${i}`, 60);
+        const r = await a.check({ olderThanDays: 0 });
+        const left = a.add("later", 1);
+        a.c.serve({ action: "use", measure: true });
+        await a.c.idle();
+        const before = a.c.serve({ action: "use" }).use;
+        assert.equal(before.conversations[0].kinds.photo.byAge[0].items, 7);
+        for (const how of ["person", "process"]) {
+            const db = { ...cacheDb };
+            let walks = 0;
+            db.checkpointDb = (...x) => {
+                // The files are gone and the record says so: what follows only measures.
+                if (how === "person") a.c.serve({ action: "stop", id: r.id });
+                else a.c.stop();
+                return cacheDb.checkpointDb(...x);
+            };
+            db.setSyncState = (...x) => (walks++, cacheDb.setSyncState(...x));
+            const rec = cacheDb.getMediaCleanup(r.id);
+            if (how === "process") cacheDb.putMediaCleanup({ ...rec, state: "running" });
+            a.open({ db });
+            if (how === "person") a.c.serve({ action: "start", id: r.id, what: "all", by: "An" });
+            else a.c.resume();
+            await a.c.idle();
+            assert.deepEqual([a.get(r.id).state, walks], ["done", 0], how);
+            assert.equal(a.c.serve({ action: "use" }).use.measuredAt, before.measuredAt, how);
+        }
+        assert.ok(existsSync(left));
+        a.open({ now: () => Date.now() + 1000 });
+        a.c.resume();
+        await a.c.idle();
+        a.c.stop();
+        assert.equal(a.c.serve({ action: "use" }).use.conversations[0].kinds.photo.byAge[0].items, 1);
+    });
+
+    it("a measuring that is ended in the middle keeps nothing of it", async () => {
+        const a = account();
+        for (let i = 0; i < 3; i++) a.add(`m${i}`, 1);
+        const db = { ...cacheDb };
+        db.storedMediaNewestFirst = (...x) => (a.c.stop(), cacheDb.storedMediaNewestFirst(...x));
+        a.open({ db });
+        a.c.serve({ action: "use", measure: true });
+        await a.c.idle();
+        assert.equal(a.c.serve({ action: "use" }).use.state, "none");
+    });
+
     it("goes on after a restart, also over a file whose row was not written", async () => {
         const a = account();
         for (let i = 0; i < 4; i++) a.add(`m${i}`, 60);

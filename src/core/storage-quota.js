@@ -158,10 +158,11 @@ async function sqliteSizeAsync(file) {
  *
  * @param {string} dir
  * @param {{concurrency?: number, skipDir?: (dir: string) => boolean, skipFilesOf?: (dir: string) => boolean,
- *   counts?: (account: string|null) => boolean}} [opts] - the last three as {@link folderSize}
+ *   counts?: (account: string|null) => boolean, stopped?: () => boolean}} [opts] - `skipDir` to `counts` as
+ *   {@link folderSize}; `stopped`: true ends the walk early, with what it had counted
  * @returns {Promise<number>}
  */
-export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFilesOf, counts } = {}) {
+export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFilesOf, counts, stopped } = {}) {
     let total = 0;
     const pending = [dir];
     let busy = 0;
@@ -170,7 +171,7 @@ export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFiles
         done = resolve;
     });
     const scan = async (d) => {
-        if (skipDir?.(d)) return;
+        if (stopped?.() || skipDir?.(d)) return;
         const noFiles = skipFilesOf?.(d) === true;
         let handle;
         try {
@@ -180,6 +181,7 @@ export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFiles
         }
         try {
             for await (const e of handle) {
+                if (stopped?.()) return;
                 const p = join(d, e.name);
                 if (e.isDirectory()) {
                     pending.push(p);
@@ -262,22 +264,23 @@ export function measureUsage(ownId, { mediaRoot, dbBytes = null, host = drain(ho
  * ({@link createUsageCache}): on a shared network volume the synchronous walk held a daemon's loop for seconds.
  *
  * @param {string} ownId
- * @param {{mediaRoot?: string|null, dbBytes?: number|null, concurrency?: number, host?: Map<string, object>}} [opts]
+ * @param {{mediaRoot?: string|null, dbBytes?: number|null, concurrency?: number, host?: Map<string, object>,
+ *   stopped?: () => boolean}} [opts] - `stopped`: true ends the walks early; the figure is then too low, not to be kept
  * @returns {Promise<ReturnType<typeof measureUsage>>}
  */
-export async function measureUsageAsync(ownId, { mediaRoot, dbBytes = null, concurrency, host = null } = {}) {
+export async function measureUsageAsync(ownId, { mediaRoot, dbBytes = null, concurrency, host = null, stopped } = {}) {
     const dir = getAccountDir(String(ownId));
     const walks = mediaWalks(ownId, { mediaRoot, host: host ?? (await drainAsync(hostMediaRootsSteps())) });
     const mediaBytes = async () => {
         let sum = 0;
-        for (const w of walks) sum += await folderSizeAsync(w.dir, { ...w, concurrency });
+        for (const w of walks) sum += await folderSizeAsync(w.dir, { ...w, concurrency, stopped });
         return sum;
     };
     const [db, media, outbox, uploads] = await Promise.all([
         Number.isFinite(dbBytes) ? dbBytes : sqliteSizeAsync(join(dir, "zalo.db")),
         mediaBytes(),
         sqliteSizeAsync(join(dir, "webhook-outbox.db")),
-        folderSizeAsync(join(dir, "uploads"), { concurrency }),
+        folderSizeAsync(join(dir, "uploads"), { concurrency, stopped }),
     ]);
     return {
         accountId: String(ownId),

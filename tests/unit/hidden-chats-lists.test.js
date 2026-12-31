@@ -17,7 +17,7 @@ import { closeDb, initDb, upsertCloudItem, upsertThread } from "../../src/core/d
 import { hiddenChatsFor, resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { keepUnseen } from "../../src/core/label-edit.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
-import { hiddenReadsMiddleware, keepHiddenSearches } from "../../src/mcp/own-conversation.js";
+import { hiddenChatsMiddleware, keepHiddenSearches } from "../../src/mcp/own-conversation.js";
 import { actionMethods } from "../../src/zalo/api/actions.js";
 
 const OWN = "1000000000000000001";
@@ -155,6 +155,20 @@ describe("a label list written back", () => {
             else assert.deepEqual(asked[0][1].remove, []);
             hide(HIDDEN, HIDDEN_GROUP);
         }
+    });
+
+    it("a list that labels a hidden chat anew is refused, and nothing is written", async () => {
+        const s = server();
+        const moved = LABELS.map((l) => (l.id === 1 ? { ...l, conversations: [...l.conversations, HIDDEN] } : l));
+        const fresh = [...LABELS, { text: "New", color: "#4BC377", conversations: [`g${HIDDEN_GROUP}`] }];
+        for (const labelData of [moved, fresh]) {
+            const r = await s.call("zalo_label", { action: "update", labelData, version: 5, confirm: true });
+            assert.match(r.text, /^Error: That conversation is one of the account's hidden chats/);
+        }
+        assert.deepEqual(s.asked, []);
+        // One already there, in a list read before the chat was hidden, is no news.
+        const same = { action: "update", labelData: recolored(LABELS), version: 5 };
+        assert.equal((await s.call("zalo_label", same)).isError, false);
     });
 
     it("where the server shows hidden chats, the list is written as given", async () => {
@@ -339,11 +353,13 @@ describe("the other lists", () => {
 
     it("the raw reads that list conversations, and the uploads", async () => {
         const isHidden = (id) => String(id).replace(/^g/, "") === HIDDEN;
+        let settingRead = 0;
         const through = async (name, args, body, anyHidden = true) => {
-            const layer = hiddenReadsMiddleware({
+            const layer = hiddenChatsMiddleware({
                 look: { messageThread: () => null, pollThreads: () => [], reminderThreads: () => [] },
                 err: (text) => ({ isError: true, content: [{ type: "text", text }] }),
-                isHidden,
+                hiddenNow: () => (settingRead++, isHidden),
+                isHiddenTarget: isHidden,
                 anyHidden: () => anyHidden,
                 hiddenText: "hidden",
             });
@@ -356,6 +372,10 @@ describe("the other lists", () => {
             assert.deepEqual((await through("zalo_read", { name }, { name, data })).data.convers, [entry(VISIBLE)]);
             assert.deepEqual((await through("zalo_read", { name }, { name, data }, false)).data, data);
         }
+        settingRead = 0;
+        const many = Array.from({ length: 200 }, () => entry(VISIBLE));
+        await through("zalo_read", { name: "blocksharing-list" }, { data: many });
+        assert.equal(settingRead, 1, "the setting is read once for a reply, not once per id");
         const byId = { data: { [HIDDEN]: 5, [VISIBLE]: 6 } };
         assert.deepEqual((await through("zalo_read", { name: "offline-check" }, byId)).data, { [VISIBLE]: 6 });
         const files = [HIDDEN, VISIBLE].map((threadId, i) => ({ fileId: `f${i}`, sent: { at: 1, threadId } }));
@@ -417,7 +437,36 @@ describe("the other lists", () => {
         }
     });
 
-    it("the zCloud index: a summary and a plan have no item of a hidden chat", async () => {
+    it("what may name a hidden chat: hiding and showing it, syncing this machine's copy; nothing else", async () => {
+        const layer = hiddenChatsMiddleware({
+            look: { messageThread: () => HIDDEN, pollThreads: () => [], reminderThreads: () => [] },
+            err: () => "refused",
+            hiddenNow: () => (id) => id === HIDDEN,
+            isHiddenTarget: (id) => id === HIDDEN,
+            anyHidden: () => true,
+            hiddenText: "hidden",
+        });
+        const through = (name, args) => layer.wrap(name, async () => "done")(args);
+        for (const [name, args] of [
+            ["zalo_conversation", { action: "hide", threadIds: [HIDDEN] }],
+            ["zalo_conversation", { action: "unhide", threadIds: [HIDDEN] }],
+            ["zalo_sync", { threadId: HIDDEN }],
+            ["zalo_mark_read", { cursor: 1 }],
+            ["zalo_label", { action: "delete", labelId: 1 }],
+            ["zalo_react", { threadId: VISIBLE }],
+        ])
+            assert.equal(await through(name, args), "done", `${name} ${args.action ?? ""}`);
+        for (const [name, args] of [
+            ["zalo_conversation", { action: "auto_delete", threadId: HIDDEN }],
+            ["zalo_cloud", { action: "apply", threadIds: [HIDDEN] }],
+            ["zalo_group", { action: "invite_to", userId: VISIBLE, groupIds: [HIDDEN] }],
+            // By a message in it, another conversation named beside it.
+            ["zalo_note", { action: "star", msgIds: ["1"], threadId: VISIBLE }],
+        ])
+            assert.equal(await through(name, args), "refused", `${name} ${args.action}`);
+    });
+
+    it("the zCloud index: a summary, a plan and a cleanup have no item of a hidden chat", async () => {
         for (const [i, threadId] of [HIDDEN, VISIBLE].entries())
             upsertCloudItem({
                 noiseId: `NOISED${i}`,
@@ -431,7 +480,7 @@ describe("the other lists", () => {
                 raw_data: "{}",
                 zKey: `z${i}`,
             });
-        for (const args of [{ action: "summary" }, { action: "plan" }]) {
+        for (const args of [{ action: "summary" }, { action: "plan" }, { action: "apply", dryRun: true }]) {
             const r = await server().call("zalo_cloud", args);
             assert.equal(r.isError, false, r.text);
             assert.equal(r.text.includes(HIDDEN), false, args.action);

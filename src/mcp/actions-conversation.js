@@ -550,9 +550,9 @@ export const CONVERSATION_ACTIONS = {
                 : undefined,
         guard: (a) => ({ key: "conv.forget", target: { threadId: a.threadId ?? null, orphans: Boolean(a.orphans) } }),
         // Like `conv forget --dry-run`: the preview lists what would go.
-        preview: (a) => ({ conversations: forgetTargets(a) }),
+        preview: (a, ctx) => ({ conversations: forgetTargets(a, ctx) }),
         async run(a, ctx) {
-            const targets = forgetTargets(a);
+            const targets = forgetTargets(a, ctx);
             let messages = 0;
             let files = 0;
             let bytes = 0;
@@ -623,9 +623,11 @@ export const CONVERSATION_ACTIONS = {
 const asFileItem = (v) => (fileIdSchema().safeParse(v).success ? { fileId: v } : v);
 
 /** The conversations `forget` removes: the one named, or every orphan in the cache. */
-function forgetTargets(a) {
+function forgetTargets(a, ctx) {
     if (!a.orphans) return [{ threadId: String(a.threadId) }];
-    return getOrphanThreads().map((t) => ({
+    const all = getOrphanThreads();
+    const shown = ctx?.hidden ? withoutHidden(all, ctx.hidden(), ctx.hiddenMode?.() ?? "exclude") : all;
+    return shown.map((t) => ({
         threadId: String(t.threadId),
         name: t.name || null,
         messages: t.messages || 0,

@@ -203,6 +203,23 @@ describe("a note or a reminder in another conversation than the one named", () =
         assert.doesNotMatch((await call("zalo_note", { ...edit, groupId: GROUP })).text, /WRONG_CONVERSATION/);
     });
 
+    it("the messages of a raw recall, looked for in one statement", async () => {
+        const { call, calls } = server();
+        const recall = (args) => call("zalo_write", { name: "multi-undo", args, dryRun: true });
+        const msgs = MANY.map((globalMsgId) => ({ cliMsgIdUndo: `9${globalMsgId}`, globalMsgId }));
+        for (const given of [msgs, JSON.stringify(msgs)])
+            assert.match(
+                (await recall({ toId: OTHER, msgs: given })).text,
+                /WRONG_CONVERSATION: msgs \d+ .*toId names/,
+            );
+        const group = { name: "multi-undo-group", args: { groupId: GROUP, msgs }, dryRun: true };
+        assert.match((await call("zalo_write", group)).text, /WRONG_CONVERSATION/);
+        const right = await recall({ toId: PEER, msgs });
+        assert.doesNotMatch(right.text, /WRONG_CONVERSATION/);
+        assert.ok(right.locks <= 3, `${right.locks} locks`);
+        assert.deepEqual(calls, []);
+    });
+
     it("a reminder nobody stored, once its conversation's list was read", async () => {
         const { call, calls } = server({ getListReminder: [{ reminderId: "r71", params: { title: "x" } }] });
         const elsewhere = { action: "remove", reminderId: "r71", threadId: OTHER, dryRun: true };

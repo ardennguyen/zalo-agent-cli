@@ -139,7 +139,8 @@ function bytesText(n) {
 }
 
 /** A cleanup plan from the local index, with the filters 'plan' and 'apply' share (as `cloud plan` / `apply`). */
-function planOf(a, ctx, index = openIndex()) {
+function planOf(a, ctx) {
+    const index = shownIndex(ctx);
     return planCloudCleanup({
         rows: index.rows,
         ownId: ctx.ownId(),
@@ -183,14 +184,12 @@ function openIndex() {
     return { rows, nameOf: (id) => names.get(String(id))?.name ?? null, savedLocally };
 }
 
-/** The index as a read shows it: without the account's hidden chats, unless the deployment shows them. */
+/** The index without the account's hidden chats, neither shown nor cleaned up, unless the deployment shows them. */
 function shownIndex(ctx) {
     const index = openIndex();
-    if (!ctx.hidden || ctx.hiddenMode?.() === "include") return { ...index, left: false };
-    const rows = index.rows.filter((r) => !ctx.hidden().isHidden(r.threadId));
-    return { ...index, rows, left: rows.length < index.rows.length };
+    if (!ctx.hidden || ctx.hiddenMode?.() === "include") return index;
+    return { ...index, rows: index.rows.filter((r) => !ctx.hidden().isHidden(r.threadId)) };
 }
-const HIDDEN_LEFT_OUT = "Items of hidden chats are left out here; apply covers them too (its dryRun shows them).";
 
 /** The action table; see src/mcp/action-tool.js for what a row holds. */
 export const CLOUD_ACTIONS = {
@@ -217,12 +216,10 @@ export const CLOUD_ACTIONS = {
     },
     plan: {
         async run(a, ctx) {
-            const index = shownIndex(ctx);
             return {
                 warning: CLEANUP_WARNING,
                 generatedAt: new Date().toISOString(),
-                ...planOf(a, ctx, index),
-                ...(index.left && { note: HIDDEN_LEFT_OUT }),
+                ...planOf(a, ctx),
             };
         },
     },

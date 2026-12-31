@@ -247,6 +247,20 @@ export function rawPeople(args, name) {
 }
 
 /**
+ * The messages the arguments of a raw write name (`msgs`, a list or its JSON text), by Zalo's own id of each.
+ *
+ * @param {any} args
+ * @returns {string[]}
+ */
+export function rawMessages(args) {
+    if (!isObject(args) || args.msgs === undefined || args.msgs === null) return [];
+    return asList(jsonIn(args.msgs) ?? args.msgs)
+        .map((m) => (isObject(m) ? m.globalMsgId : undefined))
+        .filter((v) => v !== undefined && v !== null && v !== "")
+        .map(String);
+}
+
+/**
  * The input of a tool call with every id in its one form.
  *
  * @param {string} tool

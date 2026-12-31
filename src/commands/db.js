@@ -655,7 +655,9 @@ export function registerDbCommands(program) {
                 if (process.env.ZALO_JOB_PROGRESS !== "1") fail(new Error("request is for the fleet controller"));
                 const chunks = [];
                 for await (const c of process.stdin) chunks.push(c);
-                output(await askMedia(JSON.parse(Buffer.concat(chunks).toString("utf8")), { relayed: true }), true);
+                const params = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+                // One line: of an account with thousands of conversations it is long.
+                console.log(JSON.stringify(await askMedia(params, { relayed: true })));
                 return;
             }
             if (!CLEANUP_ACTIONS.includes(action))

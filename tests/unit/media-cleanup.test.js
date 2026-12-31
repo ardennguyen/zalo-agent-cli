@@ -33,7 +33,15 @@ import { noteCloudIndexCurrent, noteCloudPlan } from "../../src/core/cloud-proof
 import * as cacheDb from "../../src/core/db.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
 import { writeSealedMedia } from "../../src/core/keystore/media-seal.js";
-import { createMediaCleanup, mediaCleanedOf, zipDir, zipPartFile } from "../../src/core/media-cleanup.js";
+import {
+    ZIP_KEEP_MS,
+    createMediaCleanup,
+    mediaCleanedOf,
+    placer,
+    sweepZips,
+    zipDir,
+    zipPartFile,
+} from "../../src/core/media-cleanup.js";
 
 const { getMessageById, initDb, insertMessage, setMessageLocalPath, verifyMessageRows } = cacheDb;
 const DAY = 86_400_000;
@@ -54,7 +62,7 @@ function account() {
         return path;
     };
     /** A message `age` days old (null: without a date) with its file. */
-    a.add = (msgId, age, { thread = "t1", type = "photo", path, url = "https://files.invalid/x" } = {}) => {
+    a.add = (msgId, age, { thread = "t1", type = "photo", path, url = "https://files.invalid/x", hdUrl } = {}) => {
         insertMessage({
             msgId,
             threadId: thread,
@@ -63,7 +71,7 @@ function account() {
             timestamp: age === null ? null : NOW - age * DAY,
             type,
             has_attachment: 1,
-            raw_data: { cliMsgId: `c-${msgId}`, attachments: [{ kind: type, url }] },
+            raw_data: { cliMsgId: `c-${msgId}`, attachments: [{ kind: type, url, hdUrl }] },
         });
         const file = path ?? join(dir, "media", thread, `${msgId}.jpg`);
         if (!existsSync(file)) a.seal(file, { msgId, att: 0, mime: "image/jpeg" });
@@ -168,6 +176,9 @@ describe("media clean-up: the check", () => {
         });
         assert.equal(zalo.noDate, 1, "My Documents has no end");
         assert.ok(Date.parse(zalo.until) > NOW);
+        // The day the first of them is over, not the last.
+        a.add("younger", 1);
+        assert.equal((await a.check()).totals.zalo.until, zalo.until);
         assert.equal(byConversation.find((c) => c.threadId === "t1").lost.items, 3);
     });
 
@@ -197,6 +208,37 @@ describe("media clean-up: the check", () => {
         const { totals } = await a.check(choice);
         assert.deepEqual([totals.zcloud.items, totals.lost.items], [1, 2]);
         assert.equal(totals.zcloud.comparedAt, new Date(NOW).toISOString());
+    });
+
+    it("an HD copy that nobody can give back makes its photo lost, in zCloud too", async () => {
+        const a = account();
+        const hd = (id, o = {}) => a.seal(`${a.add(id, 2, o)}.hd`, { msgId: id, att: 0, hd: true }, 3000);
+        const copies = ["none", "listed"].map((id) =>
+            hd(id, { hdUrl: id === "listed" ? "https://files.invalid/hd" : undefined }),
+        );
+        const { totals } = await a.check();
+        // The account keeps one picture of a photo: the HD copy beside it would not be fetched again.
+        assert.deepEqual([totals.zalo.items, totals.lost.items], [0, 2]);
+        const item = (msgId, mediaSize) =>
+            cacheDb.upsertCloudItem({
+                noiseId: `n-${msgId}`,
+                zKey: `c-${msgId}_t1_1`,
+                threadId: "t1",
+                msgId: "0",
+                mediaSize,
+                checksum: "abc",
+                encryptKey: "wrapped",
+                timestamp: NOW,
+                raw_data: { action: 1 },
+            });
+        item("none", 1000);
+        item("listed", 3000);
+        noteCloudPlan(0);
+        noteCloudIndexCurrent(NOW);
+        writeFileSync(cloudKeyFile(a.id), "{}");
+        const of = placer(a.id);
+        assert.equal(of(["none"], { extras: [copies[0]] }).place, "lost", "the cloud has the standard one");
+        assert.equal(of(["listed"], { extras: [copies[1]] }).place, "zcloud");
     });
 
     it("an age leaves out what is younger and what has no date", async () => {
@@ -275,6 +317,35 @@ describe("media clean-up: the deletion", () => {
         const done = await a.start(r, "again");
         assert.deepEqual([done.state, done.run.freed.items, done.run.leftWhy.expired], ["partial", 1, 1]);
         assert.ok(existsSync(file));
+    });
+
+    it("all leaves what became lost since the check: nobody was told", async () => {
+        const a = account();
+        const [soon, told] = [a.add("m1", 12.5), a.add("m2", 60)];
+        a.add("m3", 1);
+        const r = await a.check();
+        assert.deepEqual([r.totals.zalo.items, r.totals.lost.items], [2, 1]);
+        a.open({ now: () => NOW + 2.5 * DAY });
+        const done = await a.start(r);
+        assert.deepEqual([done.state, done.run.freed.items, done.run.leftWhy.expired], ["partial", 2, 1]);
+        assert.deepEqual([existsSync(soon), existsSync(told)], [true, false]);
+    });
+
+    it("where a file can be had again is looked at while the run is at work, not only when it began", async () => {
+        const a = account();
+        const N = 250;
+        for (let i = 0; i < N; i++) a.add(`m${i}`, 12.5);
+        const r = await a.check();
+        assert.equal(r.totals.zalo.items, N);
+        let at = NOW;
+        const db = {
+            ...cacheDb,
+            settleCleanupItem: (...x) => ((at = NOW + 2.5 * DAY), cacheDb.settleCleanupItem(...x)),
+        };
+        a.open({ db, now: () => at });
+        const done = await a.start(r, "again");
+        assert.ok(done.run.freed.items > 0);
+        assert.ok(done.run.leftWhy.expired > 0, "the pages after the first");
     });
 
     it("a file another message uses stays: counted at the check, and seen when it comes later", async () => {
@@ -400,6 +471,43 @@ describe("media clean-up: the deletion", () => {
         assert.deepEqual([done.state, done.run.freed.items, done.run.goal.items], ["done", 6, 6]);
     });
 
+    it("a stop also ends what a process that is gone left at work, and nothing goes on with it", async () => {
+        const a = account();
+        const file = a.add("m1", 60);
+        const r = await a.check();
+        const rec = cacheDb.getMediaCleanup(r.id);
+        cacheDb.putMediaCleanup({
+            ...rec,
+            state: "running",
+            run: { what: "all", by: "An", startedAt: NOW, endedAt: null },
+        });
+        a.open();
+        const stopped = a.c.serve({ action: "stop", id: r.id }).cleanup;
+        assert.deepEqual([stopped.state, stopped.run.left.items], ["stopped", 1]);
+        a.c.resume();
+        await a.c.idle();
+        a.c.stop();
+        assert.ok(existsSync(file));
+        assert.equal(a.get(r.id).state, "stopped");
+        // A ZIP the same: its parts go.
+        const goal = { items: 1, bytes: 1000 };
+        const zip = {
+            what: "all",
+            state: "building",
+            goal,
+            done: { items: 0, bytes: 0 },
+            next: 0,
+            leftOut: 0,
+            parts: [],
+        };
+        cacheDb.putMediaCleanup({ ...rec, zip });
+        mkdirSync(zipDir(a.id, r.id), { recursive: true });
+        writeFileSync(`${zipPartFile(a.id, r.id, 1)}.partial`, "x");
+        assert.equal(a.c.serve({ action: "stop", id: r.id }).cleanup.zip.state, "stopped");
+        assert.ok(!existsSync(zipDir(a.id, r.id)));
+        assert.equal((await a.start(r)).state, "done");
+    });
+
     it("goes on after a restart, also over a file whose row was not written", async () => {
         const a = account();
         for (let i = 0; i < 4; i++) a.add(`m${i}`, 60);
@@ -467,6 +575,35 @@ describe("media clean-up: the deletion", () => {
         assert.equal((await a.start(r)).run.left.items, 1);
         assert.ok(existsSync(file));
     });
+
+    it("a conversation hidden after the check is named nowhere: it is in one sum", async () => {
+        const a = account();
+        a.add("m1", 60);
+        a.add("m2", 2, { thread: "t2" });
+        a.add("m3", 2, { thread: "t3" });
+        const r = await a.check();
+        assert.deepEqual([r.byConversation.length, r.hidden], [3, null]);
+        a.hidden.add("t2").add("t3");
+        const after = a.get(r.id);
+        assert.deepEqual(
+            after.byConversation.map((c) => c.threadId),
+            ["t1"],
+        );
+        assert.deepEqual([after.hidden.free.items, after.hidden.zalo.items, after.hidden.lost.items], [2, 2, 0]);
+        assert.ok(!/"t[23]"/.test(JSON.stringify(after)));
+        assert.deepEqual(after.totals, r.totals);
+        // Not known which are hidden: none is named, and nothing is started or gone on with.
+        a.known = false;
+        assert.equal(a.get(r.id).byConversation.length, 0);
+        const go = { action: "start", id: r.id, what: "all", by: "An" };
+        assert.throws(() => a.c.serve(go), { code: "HIDDEN_UNKNOWN" });
+        const run = { what: "all", by: "An", startedAt: NOW, endedAt: null };
+        cacheDb.putMediaCleanup({ ...cacheDb.getMediaCleanup(r.id), state: "running", run });
+        a.c.resume();
+        await a.c.idle();
+        a.c.stop();
+        assert.deepEqual([a.get(r.id).state, a.get(r.id).run.freed.items], ["stopped", 0]);
+    });
 });
 
 /** The files of a ZIP without compression, read by its own list: name -> content. */
@@ -516,7 +653,7 @@ describe("media clean-up: the ZIP", () => {
         assert.deepEqual([...unzip(zipPartFile(a.id, r.id, 1)).keys()], ["t1/m1.jpg"]);
     });
 
-    it("in parts, and goes on after the finished ones", async () => {
+    it("in parts; after a restart it goes on after the finished ones, a stop leaves nothing", async () => {
         const a = account();
         for (let i = 0; i < 5; i++) a.add(`m${i}`, 60 + i);
         const r = await a.check();
@@ -526,8 +663,15 @@ describe("media clean-up: the ZIP", () => {
             cacheDb.putMediaCleanup(rec);
             if (rec.zip?.parts.length === 1) a.c.serve({ action: "stop", id: rec.id });
         };
+        const ended = await a.zip(r);
+        assert.deepEqual([ended.zip.state, ended.zip.parts, ended.zip.done.items], ["stopped", [], 0]);
+        assert.ok(!existsSync(zipDir(a.id, r.id)));
+        db.putMediaCleanup = (rec) => {
+            cacheDb.putMediaCleanup(rec);
+            if (rec.zip?.parts.length === 1) a.c.stop();
+        };
         const half = await a.zip(r);
-        assert.deepEqual([half.zip.state, half.zip.parts.length], ["stopped", 1]);
+        assert.deepEqual([half.zip.state, half.zip.parts.length], ["building", 1]);
         const first = statSync(zipPartFile(a.id, r.id, 1)).mtimeMs;
         a.open({ partBytes: 2500 });
         const whole = await a.zip(r);
@@ -556,6 +700,26 @@ describe("media clean-up: the ZIP", () => {
         rmSync(file);
         const z = (await a.zip(r)).zip;
         assert.deepEqual([z.state, z.done.items, z.leftOut], ["ready", 1, 1]);
+    });
+
+    it("one that fails leaves nothing on the disk", async () => {
+        const a = account();
+        for (let i = 0; i < 4; i++) a.add(`m${i}`, 60);
+        const r = await a.check();
+        let asked = 0;
+        a.open({ partBytes: 2500, room: () => ({ ok: ++asked < 3, freeBytes: 5 }) });
+        const { zip } = await a.zip(r);
+        assert.deepEqual([zip.state, zip.code, zip.parts], ["failed", "NO_ROOM", []]);
+        assert.ok(!existsSync(zipDir(a.id, r.id)));
+    });
+
+    it("a folder that cannot be looked at does not keep the others from going", () => {
+        const a = account();
+        const root = zipDir(a.id);
+        mkdirSync(join(root, "b-old"), { recursive: true });
+        writeFileSync(join(root, "a-file"), "no folder");
+        sweepZips(a.id, { now: Date.now() + 2 * ZIP_KEEP_MS });
+        assert.deepEqual(readdirSync(root), ["a-file"]);
     });
 
     it("goes after its day, when asked, and once a conversation in it is hidden", async () => {

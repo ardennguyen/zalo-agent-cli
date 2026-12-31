@@ -779,7 +779,10 @@ each one with that before it goes. It and `db purge-media` remove a file through
 transaction that clears its pointers, so a killed run repeats at most one file, which it then finds gone. `stop()` of the
 daemon leaves a run `running` for the next process; a person's stop makes it `stopped`. For a stopped account the
 controller runs a child that holds `daemon.lock`, and `src/commands/fleet.js` ends it before any start. A row cleaned by
-somebody has `mediaCleanedBy` beside `mediaPrunedAt`; a purge leaves the first NULL.
+somebody has `mediaCleanedBy` beside `mediaPrunedAt`; a purge leaves the first NULL, and only a row with it is fetched again
+by `zalo_view_media`: opening a message must not undo a retention rule. The run asks where a file can be had again once
+more, page by page: nobody agreed to losing one the check found somewhere. In the controller a stop must never reach `goOn`, what a
+child reads is shared for a moment (a poll must not start a process each time), and a child ends when the account's lease is lost.
 
 **`db purge-media` (2026-12-28) is the same writer, asked for by a console with its own storage levels**
 (`src/core/media-purge.js`): files only, by a day and a number of bytes, blind to every quota clock, no retention floor.

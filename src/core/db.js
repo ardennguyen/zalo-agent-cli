@@ -3503,11 +3503,13 @@ export function putMediaCleanup(record) {
     );
 }
 
-/** The records of the media clean-ups, newest first. */
+/** The records of the media clean-ups, newest first, without `byConversation` (it can be long: read one for it). */
 export function listMediaCleanups() {
     if (!db) throw new Error("Database not initialized");
     return db
-        .prepare("SELECT record FROM media_cleanups ORDER BY createdAt DESC, id")
+        .prepare(
+            "SELECT json_remove(record, '$.byConversation') AS record FROM media_cleanups ORDER BY createdAt DESC, id",
+        )
         .all()
         .map((r) => JSON.parse(r.record));
 }
@@ -4165,7 +4167,6 @@ export function forgetThread(threadId) {
         db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
         db.prepare("DELETE FROM starred_messages WHERE threadId = ?").run(id);
         db.prepare("DELETE FROM sends_once WHERE threadId = ?").run(id);
-        db.prepare("DELETE FROM media_cleanup_items WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;

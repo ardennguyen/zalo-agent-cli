@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
     clearCleanedPointer,
+    clearMessageLocalPath,
     countGoneAttachments,
     countPendingAttachments,
     getMessageById,
@@ -652,6 +653,16 @@ describe("zalo_view_media and a file somebody had cleaned", () => {
         assert.ok(!res.isError, res.content[0].text);
         assert.ok(getMessageById(id).localPath);
         assert.equal(getMessageById(id).mediaCleanedBy, null);
+    });
+
+    it("one that a retention rule removed stays away, also when somebody opens it", async () => {
+        const tools = viewTools("100000000000000982");
+        const id = row({ msgId: "m-pruned", daysAgo: 2 });
+        setMessageLocalPath(id, "gone.jpg");
+        clearMessageLocalPath(id, NOW, "gone.jpg");
+        await tools.get("zalo_view_media").handler({ msgId: id, open: false });
+        assert.equal(getMessageById(id).localPath, null);
+        assert.ok(getMessageById(id).mediaPrunedAt);
     });
 });
 

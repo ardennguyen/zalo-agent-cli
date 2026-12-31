@@ -16,7 +16,8 @@
  *     GET    /accounts/<ownId>/media-cleanups/<id>/zip/<n>    one part of it, byte ranges
  *
  * A child holds the account's `daemon.lock`, so it is ended before the account starts ({@link createFleetMedia}
- * `release`); the daemon then goes on with what it was at. A run whose process is gone goes on when somebody looks at it.
+ * `release`); the daemon then goes on with what it was at. It is ended as well when this engine loses the account's lease.
+ * A run whose process is gone goes on when somebody looks at it, unless it was asked to stop.
  */
 import { existsSync, rmSync } from "node:fs";
 import { readCliReply } from "./fleet-controller.js";
@@ -27,6 +28,14 @@ const ANSWER_MS = 60_000;
 /** How long a request waits for the child before it to end. */
 const ENDING_MS = 3000;
 const SWEEP_EVERY_MS = 10 * 60_000;
+/** How often the lease of a child's account is looked at, and how long the child then has to end. */
+const LEASE_EVERY_MS = 1000;
+const LEASE_END_MS = 3000;
+/** How much of a child's answer is kept: several times that of an account with ten thousand conversations. */
+const KEEP_CHARS = 64 * 1024 * 1024;
+/** How long an answer read by a child serves the same question again: a page that polls, and the parts of a ZIP. */
+const FRESH_MS = 1500;
+const PART_FRESH_MS = 30_000;
 
 const PATHS = /^\/media-(use|cleanups)(?:\/([A-Za-z0-9_-]{8,40})(?:\/(start|stop|zip)(?:\/([1-9]\d{0,4}))?)?)?$/;
 
@@ -53,6 +62,8 @@ function requestOf(method, rest, body = {}) {
     return of({ POST: { action: "zip", id, what: body.what }, DELETE: { action: "zip-drop", id } });
 }
 
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+
 const refusal = (status, code, error, details = {}) => ({ status, body: { error, code, ...details } });
 
 /**
@@ -62,12 +73,25 @@ const refusal = (status, code, error, details = {}) => ({ status, body: { error,
  * @param {(args: string[], o: {input: string, onProgress: (answer: object) => void}) => {done: Promise<{code: number,
  *   stdout: string, stderr: string}>, cancel: (signal?: string) => void}} args.startCli
  * @param {(ownId: string) => boolean} args.isRunning
+ * @param {(ownId: string) => boolean} [args.mayWork] - whether this engine holds the account's lease (leased mode)
+ * @param {number} [args.leaseEveryMs] - (tests)
  * @param {(line: string) => void} [args.log]
  */
-export function createFleetMedia({ relay, startCli, isRunning, log = () => {} }) {
+export function createFleetMedia({
+    relay,
+    startCli,
+    isRunning,
+    mayWork = () => true,
+    leaseEveryMs = LEASE_EVERY_MS,
+    log = () => {},
+}) {
     /** account -> the child at work for it: `{id, action, first, done, cancel}` */
     const working = new Map();
-    const releasing = new Set();
+    const releasing = new Map(); // account -> how many wait for it or work on it
+    /** account -> what children read of it lately: request -> `{at, answer}`; dropped whenever something is changed */
+    const read = new Map();
+    /** The clean-ups that were asked to stop, as `<ownId>/<id>`: only a person's start or ZIP goes on with them. */
+    const halted = new Set();
     let timer = null;
 
     /** Run a request in a child; its first answer. The child goes on with the work. */
@@ -76,6 +100,7 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
         const first = new Promise((resolve) => (said = resolve));
         const run = startCli(["--json", "--account", ownId, "db", "media-cleanup", "request"], {
             input: JSON.stringify(params),
+            keep: KEEP_CHARS,
             onProgress: (answer) => said({ ok: true, ...answer }),
         });
         const done = run.done.then((r) => {
@@ -86,8 +111,43 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
         return { ...run, first, done };
     };
 
+    /** What a child reads; the same question asked meanwhile, or again within `freshMs`, gets the same answer. */
+    const readOnce = (ownId, params, freshMs) => {
+        const mine = read.get(ownId) ?? new Map();
+        read.set(ownId, mine);
+        const key = JSON.stringify(params);
+        const had = mine.get(key);
+        if (had && (had.at === null || Date.now() - had.at < freshMs)) return had.answer;
+        const entry = { at: null, answer: child(ownId, params).first };
+        mine.set(key, entry);
+        const forget = () => {
+            if (mine.get(key) === entry) mine.delete(key);
+            if (!mine.size && read.get(ownId) === mine) read.delete(ownId);
+        };
+        void entry.answer.then((r) => {
+            entry.at = Date.now();
+            if (r.ok) setTimeout(forget, PART_FRESH_MS).unref?.();
+            else forget();
+        });
+        return entry.answer;
+    };
+
+    /** End a child as soon as this engine may no longer work on its account; another engine goes on. */
+    const watchLease = (ownId, c) => {
+        const looks = setInterval(() => {
+            if (mayWork(ownId)) return;
+            clearInterval(looks);
+            log(`[fleet] media ${c.action} of ${ownId} ends: this engine holds no lease of the account`);
+            c.cancel("SIGTERM");
+            const kill = setTimeout(() => c.cancel("SIGKILL"), LEASE_END_MS);
+            void c.done.finally(() => clearTimeout(kill));
+        }, leaseEveryMs);
+        looks.unref?.();
+        void c.done.finally(() => clearInterval(looks));
+    };
+
     /** One request, wherever the account's data is open: `{ok, ...}`, null when nobody answered. */
-    async function ask(ownId, params) {
+    async function ask(ownId, params, freshMs = FRESH_MS) {
         const live = await relay(ownId, MEDIA_CLEANUP_ROUTE, params, { timeoutMs: ANSWER_MS });
         if (live?.tooOld)
             return {
@@ -99,18 +159,18 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
         if (live) return live.unanswered ? null : live;
         if (isRunning(ownId)) return null;
         const same = (c) => c?.id === (params.id ?? null) && c.action === params.action;
+        if (READS.includes(params.action) && !params.measure) return readOnce(ownId, params, freshMs);
         let at = working.get(ownId);
-        if (params.action === "stop") {
-            if (at?.id === params.id) {
-                at.cancel("SIGINT");
-                await at.done;
-            }
-            return child(ownId, { action: "get", id: params.id }).first;
+        if (params.action === "stop" && at?.id === params.id && at.action !== "stop") {
+            at.cancel("SIGINT");
+            await at.done;
+            // One that had not begun yet wrote nothing down: the next child does.
+            if (working.get(ownId) === at) working.delete(ownId);
+            at = working.get(ownId);
         }
-        if (READS.includes(params.action) && !params.measure) return child(ownId, params).first;
         if (at && !same(at)) {
             // One whose work is done still takes a moment to end.
-            await Promise.race([at.done, new Promise((resolve) => setTimeout(resolve, ENDING_MS))]);
+            await Promise.race([at.done, wait(ENDING_MS)]);
             at = working.get(ownId);
         }
         if (at) {
@@ -124,10 +184,16 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
             };
         }
         // The account is about to start: its daemon answers in a moment.
-        if (releasing.has(ownId)) return null;
+        if (releasing.has(ownId) || !mayWork(ownId)) return null;
         const c = Object.assign(child(ownId, params), { id: params.id ?? null, action: params.action });
         working.set(ownId, c);
-        void c.done.finally(() => working.get(ownId) === c && working.delete(ownId));
+        read.delete(ownId);
+        void c.done.finally(() => {
+            read.delete(ownId);
+            if (working.get(ownId) === c) working.delete(ownId);
+        });
+        void c.first.then(() => read.delete(ownId));
+        watchLease(ownId, c);
         return c.first;
     }
 
@@ -135,12 +201,16 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
     function goOn(ownId, cleanup) {
         if (working.has(ownId) || releasing.has(ownId) || isRunning(ownId)) return;
         const { id, state, run, zip } = cleanup;
+        if (halted.has(`${ownId}/${id}`)) return;
         if (state === "running") void ask(ownId, { action: "start", id, what: run.what, by: run.by }).catch(() => {});
         else if (zip?.state === "building") void ask(ownId, { action: "zip", id, what: zip.what }).catch(() => {});
     }
 
-    async function answer(ownId, params) {
-        const r = await ask(ownId, params);
+    async function answer(ownId, params, freshMs) {
+        const key = `${ownId}/${params.id}`;
+        if (params.action === "stop") halted.add(key);
+        else if (params.action === "start" || params.action === "zip") halted.delete(key);
+        const r = await ask(ownId, params, freshMs);
         if (!r) return refusal(503, "ACCOUNT_BUSY", "the account did not answer; ask again in a moment");
         if (!r.ok) {
             const { status, code, error, ...details } = r;
@@ -156,8 +226,8 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
             return refusal(status ?? (code && code !== "FAILED" ? 409 : 502), code ?? "FAILED", error, details);
         }
         if (r.cleanup) goOn(ownId, r.cleanup);
-        if (r.use && working.get(ownId)?.action === "use") r.use.state = "measuring";
         const body = { ...r };
+        if (r.use && working.get(ownId)?.action === "use") body.use = { ...r.use, state: "measuring" };
         delete body.ok;
         const goesOnBehind = params.measure || (!READS.includes(params.action) && params.action !== "zip-drop");
         return { status: goesOnBehind ? 202 : 200, body };
@@ -174,7 +244,8 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
             const { part, ...params } = asked.params;
             if (!READS.includes(params.action))
                 log(`[fleet] media ${params.action} ${ownId} ${params.id ?? ""} (${who} ${ip})`);
-            const a = await answer(ownId, params);
+            // A part's file is looked at each time; the record behind it need not be, for each range of it.
+            const a = await answer(ownId, params, part === undefined ? FRESH_MS : PART_FRESH_MS);
             if (part === undefined || a.status !== 200) return send(res, a);
             const { zip } = a.body.cleanup;
             const listed = zip?.parts.find((p) => p.n === part);
@@ -191,25 +262,50 @@ export function createFleetMedia({ relay, startCli, isRunning, log = () => {} })
                 if (e && !res.headersSent) send(res, refusal(410, "ZIP_GONE", "this ZIP was deleted"));
             });
         },
-        /** End a child's work after the file it is at, so the account can start; its daemon goes on with it. */
-        async release(ownId) {
+        /**
+         * End a child's work after the file it is at, so the account can start; its daemon goes on with it.
+         *
+         * @param {string} ownId
+         * @param {{hold?: boolean}} [o] - `hold`: nothing begins here until the function it resolves to is called
+         * @returns {Promise<() => void>}
+         */
+        async release(ownId, { hold = false } = {}) {
             const id = String(ownId);
-            releasing.add(id);
+            read.delete(id);
+            const leave = () => {
+                const n = releasing.get(id) - 1;
+                if (n > 0) releasing.set(id, n);
+                else releasing.delete(id);
+            };
+            // The start itself takes a moment.
+            const free = () => void setTimeout(leave, 5000).unref?.();
+            releasing.set(id, (releasing.get(id) ?? 0) + 1);
             try {
                 const at = working.get(id);
                 at?.cancel("SIGTERM");
                 await at?.done;
             } finally {
-                // The start itself takes a moment.
-                setTimeout(() => releasing.delete(id), 5000).unref?.();
+                if (!hold) free();
             }
+            return free;
         },
         /** Delete an account's ZIPs (it was signed out). */
         revoke: (ownId) => rmSync(zipDir(ownId), { recursive: true, force: true }),
         /** Keep the ZIPs of stopped accounts to their time; a daemon sees to its own. */
         start(ownIds) {
             const sweep = () => {
-                for (const id of ownIds()) if (!isRunning(id) && !working.has(id)) sweepZips(id);
+                // What one account's folder does must not end the controller of them all.
+                try {
+                    for (const id of ownIds()) {
+                        try {
+                            if (!isRunning(id) && !working.has(id)) sweepZips(id);
+                        } catch (e) {
+                            log(`[fleet] the ZIPs of ${id} were not looked at: ${e.code ?? e.message}`);
+                        }
+                    }
+                } catch (e) {
+                    log(`[fleet] the ZIPs were not looked at: ${e.code ?? e.message}`);
+                }
             };
             sweep();
             timer = setInterval(sweep, SWEEP_EVERY_MS);

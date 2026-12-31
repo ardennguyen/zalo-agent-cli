@@ -3491,8 +3491,8 @@ export function registerTools(
                         msgIds: [String(row?.msgId ?? msgId)],
                         limit: 1,
                         concurrency: 1,
-                        // Opened on purpose: also one that a purge or a clean-up removed.
-                        includePruned: true,
+                        // One that somebody had cleaned comes back when it is opened; one a rule removed does not.
+                        includePruned: Boolean(getMessageById(msgId)?.mediaCleanedBy),
                         mediaRoot: process.env.ZALO_MEDIA_DIR || mediaConfig.downloadDir || undefined,
                     });
                     localPath = getMessageById(msgId)?.localPath || null;

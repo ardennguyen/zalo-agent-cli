@@ -32,7 +32,7 @@ import { isBotId } from "../core/zbot/ingest.js";
  * (src/core/access.js). The call is then decided by that message's sender's rule, in his conversation and, outside it,
  * by what his rule allows there.
  */
-export const FOR_MSG_ID_INPUT = z.string().min(1).max(64).optional().describe("msgId you answer (its sender's rights)");
+export const FOR_MSG_ID_INPUT = z.string().min(1).max(64).optional().describe("msgId you answer");
 
 export const INBOX_ACTIONS = Object.freeze([
     "whoami",

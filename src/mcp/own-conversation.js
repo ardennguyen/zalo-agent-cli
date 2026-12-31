@@ -1,12 +1,12 @@
 /**
  * A message, a reminder, a poll or a note is in one conversation, and a call that names one is about that conversation,
  * whatever conversation it names beside it. These steps of the tool layer (./tool-layer.js) hold every caller to that:
- * a call whose `threadId` or `groupId` is not the conversation of what it names is refused, and a read about one of the
- * account's hidden chats is answered as the history of it is. The lists that go across conversations leave hidden
- * chats out. What a caller may do in a conversation at all is decided before (./routed-threads.js).
+ * a call whose `threadId` or `groupId` is not the conversation of what it names is refused, and a call about one of the
+ * account's hidden chats, a read or a write, is answered as the history of it is. The lists that go across
+ * conversations leave hidden chats out. What a caller may do in a conversation at all is decided before (./routed-threads.js).
  */
-import { conversationKey, rawPeople } from "../core/same-ids.js";
-import { ROUTED_THREADS, UNCHECKED_TOOLS, toolNeed } from "./routed-threads.js";
+import { conversationKey, rawMessages, rawPeople } from "../core/same-ids.js";
+import { ROUTED_THREADS, UNCHECKED_TOOLS } from "./routed-threads.js";
 
 const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
 
@@ -64,6 +64,7 @@ export function ownConversations(tool, a, look) {
     for (const field of ["msgId", "quoteMsgId"])
         if (given(a[field])) add(field, a[field], [look.messageThread(a[field])]);
     if (Array.isArray(a.msgIds)) for (const m of a.msgIds) if (given(m)) add("msgIds", m, [look.messageThread(m)]);
+    if (tool === "zalo_write") for (const m of rawMessages(a.args)) add("msgs", m, [look.messageThread(m)]);
     if (given(a.reminderId)) add("reminderId", a.reminderId, look.reminderThreads(a.reminderId) ?? []);
     if (given(a.pollId)) add("pollId", a.pollId, look.pollThreads(a.pollId) ?? []);
     if (tool === "zalo_note" && given(a.noteId)) add("noteId", a.noteId, board[itemKind(a)]?.(a.noteId) ?? []);
@@ -305,32 +306,67 @@ function withoutHiddenPeople(args, isHidden) {
     return shown.length === ids.length ? args : { ...args, ids: shown };
 }
 
+/** The `zalo_inbox` actions that hand on or show what is in a conversation, or have the assistant act on it. */
+const INBOX_ABOUT = new Set(["assistant", "handoff", "brief"]);
+
+/** What a call names beside the table of conversations (./routed-threads.js): where it writes, or what it is about. */
+function alsoNamed(tool, a, look) {
+    const out = [];
+    // Where a forward goes; its source is what the table has.
+    if (tool === "zalo_forward_message") out.push(a.threadId);
+    // The words of a friend request go into the conversation with that person.
+    if (tool === "zalo_friend" && a.action === "send") out.push(a.userId);
+    if (tool === "zalo_inbox") {
+        out.push(a.threadId);
+        if (given(a.forMsgId)) out.push(look.messageThread(a.forMsgId));
+        // The assistant's own tools name conversations each in its own way.
+        if (a.args) out.push(...idsIn(JSON.stringify(a.args)).slice(1));
+    }
+    return out.filter(given).map(String);
+}
+
 /**
- * A read about a hidden chat is refused before anything is asked, and a list leaves hidden chats out.
+ * The calls that may name a hidden chat: hiding and showing one (its PIN page decides), syncing this machine's copy, and
+ * the search history, which is written whole. Of `zalo_inbox`, only the actions of INBOX_ABOUT are about a conversation's
+ * content. A send is checked where it goes out, so that one let through before the
+ * chat was hidden is not refused (trackAgentSend, ./mcp-tools.js).
+ */
+const mayNameHidden = (tool, a) =>
+    (UNCHECKED_TOOLS.has(tool) && !(tool === "zalo_inbox" && INBOX_ABOUT.has(a.action))) ||
+    tool === "zalo_sync" ||
+    tool === "zalo_send_message" ||
+    (tool === "zalo_conversation" && /^(hide|unhide|hidden.*)$/.test(a.action ?? "")) ||
+    (tool === "zalo_write" && a.name === "recent-search-update");
+
+/**
+ * A call about a hidden chat is refused before anything is asked, and a list leaves hidden chats out.
  *
  * @param {object} deps
  * @param {object} deps.look - the cache's lookups ({@link ownConversations})
  * @param {(message: string) => object} deps.err - the tool error reply
- * @param {(threadId: string) => boolean} deps.isHidden - by the deployment's policy
+ * @param {() => (threadId: string) => boolean} deps.hiddenNow - which chats are hidden, by the deployment's policy as
+ *   it is at that moment: asked once for a call and once for its reply, not once per id
+ * @param {(threadId: string) => boolean} deps.isHiddenTarget - the same for one conversation a call names, `me` too
  * @param {() => boolean} deps.anyHidden - whether there is a chat it hides
- * @param {string} deps.hiddenText - what a read of a hidden chat is answered with
+ * @param {string} deps.hiddenText - what a call about a hidden chat is answered with
  * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
  */
-export function hiddenReadsMiddleware({ look, err, isHidden, anyHidden, hiddenText }) {
+export function hiddenChatsMiddleware({ look, err, hiddenNow, isHiddenTarget, anyHidden, hiddenText }) {
     const isAboutHidden = (tool, a) => {
-        if (UNCHECKED_TOOLS.has(tool) || toolNeed(tool, a) !== "read") return false;
+        if (mayNameHidden(tool, a)) return false;
         const named = (ROUTED_THREADS[tool]?.(a, look) ?? []).filter((t) => typeof t === "string");
-        return [...named, ...ownConversations(tool, a, look).flatMap((o) => o.threads)].some((t) => isHidden(t));
+        named.push(...alsoNamed(tool, a, look));
+        return [...named, ...ownConversations(tool, a, look).flatMap((o) => o.threads)].some((t) => isHiddenTarget(t));
     };
     return {
-        id: "hidden-reads",
+        id: "hidden-chats",
         wrap:
             (name, handler) =>
             async (args, ...rest) => {
                 if (!anyHidden()) return handler(args, ...rest);
                 let a = args ?? {};
                 if (name === "zalo_read" && a.name === "mini-profiles" && given(a.args?.ids)) {
-                    const asked = withoutHiddenPeople(a.args, isHidden);
+                    const asked = withoutHiddenPeople(a.args, hiddenNow());
                     if (Array.isArray(asked.ids) && !asked.ids.length && asked !== a.args)
                         return { content: [{ type: "text", text: JSON.stringify({ name: a.name, data: {} }) }] };
                     a = { ...a, args: asked };
@@ -345,6 +381,7 @@ export function hiddenReadsMiddleware({ look, err, isHidden, anyHidden, hiddenTe
                 } catch {
                     return err("Zalo answered in a form this server cannot read; the answer is left out.");
                 }
+                const isHidden = hiddenNow();
                 for (const [field, without] of Object.entries(filter))
                     if (body?.[field] !== undefined && body[field] !== null)
                         body[field] = without(body[field], isHidden);
@@ -368,16 +405,18 @@ export function ownConversationMiddleware({ look, err, selfIds }) {
     const refusal = (tool, a) => {
         // A forward's `threadId` is where it goes.
         if (tool === "zalo_forward_message") return null;
-        const targets = ["threadId", "groupId"].filter((k) => given(a[k]));
+        // A raw recall names its conversation and its messages in `args`.
+        const at = tool === "zalo_write" && rawMessages(a.args).length ? a.args : a;
+        const targets = ["threadId", "groupId", ...(at === a ? [] : ["toId"])].filter((k) => given(at[k]));
         if (!targets.length) return null;
         const self = new Set(["me", ...selfIds().filter(given).map(String)]);
         const key = (t) => (self.has(String(t).trim().toLowerCase()) ? "me" : conversationKey(t));
         for (const o of ownConversations(tool, a, look)) {
             if (!o.threads.length) continue;
-            const wrong = targets.find((k) => !o.threads.some((t) => key(t) === key(a[k])));
+            const wrong = targets.find((k) => !o.threads.some((t) => key(t) === key(at[k])));
             if (wrong)
                 return (
-                    `WRONG_CONVERSATION: ${o.field} ${o.id} is not in the conversation ${wrong} names (${a[wrong]}). ` +
+                    `WRONG_CONVERSATION: ${o.field} ${o.id} is not in the conversation ${wrong} names (${at[wrong]}). ` +
                     `Give the conversation it is in, or leave ${wrong} out where the tool allows it. Nothing was done.`
                 );
         }

@@ -282,6 +282,9 @@ describe("zCloud requests go out the way Zalo expects them", () => {
         assert.equal(q.freeBytes, 107374182400 - 1073741824);
         assert.equal(q.overQuota, false);
         assert.equal(q.perFileLimitRaw, 2147483640);
+        assert.equal(q.perFileLimitBytes, 2147483640 * 1024 * 1024, "Zalo counts it in megabytes");
+        assert.equal(zcloud.summarizeCloudQuota({}, { cloud_media_file_size_limit: 0 }).perFileLimitBytes, 0);
+        assert.equal(zcloud.summarizeCloudQuota({}, {}).perFileLimitBytes, null);
         assert.deepEqual(q.optIn, { media: true, mycloud: true, backup: true });
     });
 
@@ -828,5 +831,29 @@ describe("the read-only boot reads", () => {
             VK_LOGIN,
             "the cloud calls still use their own key",
         );
+    });
+
+    it("the family profile is asked on its own service with the family's key, fetched again once when refused", async () => {
+        const path = "/zfamily/pc/family-profile/v1/family";
+        let refused = false;
+        const h = harness({
+            routes: {
+                "/api/getFamilyViewerKey": () => sessionOk({ viewer_key: VK_FRESH, enk: ENK_FRESH }),
+                [path]: () => {
+                    if (refused) return cloudOk({ manager_uid: OWN, members: [] }, ENK_FRESH);
+                    refused = true;
+                    return response({ error_code: -1, error_message: "expired" });
+                },
+            },
+        });
+        h.api.zpwServiceMap.zfamily = ["https://family.example"];
+        await zcloud.getFamilyViewerKey(h.api);
+        assert.deepEqual(await zcloud.getFamilyProfile(h.api), { manager_uid: OWN, members: [] });
+        const asked = h.to(path);
+        assert.equal(asked.length, 2);
+        assert.equal(asked[0].origin, "https://family.example");
+        assert.equal(asked[0].headers["zfamily-viewer-key"], VK_FRESH);
+        assert.equal(asked[0].headers["cloud-viewer-key"], undefined);
+        assert.equal(h.to("/api/getFamilyViewerKey").length, 2);
     });
 });

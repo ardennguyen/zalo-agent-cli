@@ -116,6 +116,7 @@ function isMessage(data) {
         typeof data === "object" &&
         data.msgType !== "chat.undo" &&
         data.msgType !== "chat.delete" &&
+        data.msgType !== "chat.msg.update" &&
         Boolean(data.content)
     );
 }

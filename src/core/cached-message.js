@@ -12,20 +12,23 @@
  * the active account's first, and `mcp start` opened it at start-up.
  */
 
-import { findMessageByClientId, getMessageForAction, userOfOpaqueId } from "./db.js";
+import { findMessageByClientId, getMessageForAction, knownUser, userOfOpaqueId } from "./db.js";
 import { OPAQUE_ID, wantId } from "./opaque-ids.js";
 import { senderNameFields } from "./contact-names.js";
 
 /**
  * Put the user id in place of the phone's own where a record names a person: its tags, the author of its quote, the
- * person of a contact card. What somebody wrote stays as it is.
+ * person of a contact card. What somebody wrote stays as it is. A tag whose person only a name told says so (`byName`).
  */
 function nameUsers(record) {
     const swap = (o, field) => {
         const id = o?.[field];
         if (typeof id === "string" && OPAQUE_ID.test(id)) o[field] = userOfOpaqueId(id) ?? id;
     };
-    if (Array.isArray(record.mentions)) for (const m of record.mentions) swap(m, "uid");
+    for (const m of Array.isArray(record.mentions) ? record.mentions : []) {
+        const user = typeof m?.uid === "string" && OPAQUE_ID.test(m.uid) ? knownUser(m.uid) : null;
+        if (user) Object.assign(m, { uid: user.uid }, user.byName && { byName: true });
+    }
     swap(record.quote, "ownerId");
     if (Array.isArray(record.attachments)) for (const a of record.attachments) swap(a, "params");
     return record;
@@ -143,6 +146,8 @@ const QUOTED_TYPE = Object.freeze({
     46: "file",
     49: "gif",
     52: "event",
+    54: "theme",
+    59: "live_location",
     61: "event",
 });
 

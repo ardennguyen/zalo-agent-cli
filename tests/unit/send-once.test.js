@@ -152,7 +152,12 @@ describe("a send with its caller's id", () => {
         await new Promise((r) => setTimeout(r, 5));
         const { sendOnce: later } = await import("../../src/core/send-once.js?restarted");
         const s = sender(async () => ({ success: true, msgId: "9" }));
-        assert.deepEqual(await later(stopped, s.send, as), { success: true, msgId: "9" });
+        const seen = [];
+        const told = (attempt) => (seen.push(attempt.accepted), s.send(attempt));
+        assert.deepEqual(await later(stopped, told, as), { success: true, msgId: "9" });
+        await later({ ...id, key: "page|new" }, async (attempt) => (seen.push(attempt.accepted), { error: "no" }), as);
+        await later({ ...id, key: "page|new" }, async (attempt) => (seen.push(attempt.accepted), { error: "no" }), as);
+        assert.deepEqual(seen, [true, false, false], "the send knows it was let through before; a refused one was not");
         // A sender without client ids says itself when Zalo is asked.
         const bot = { ...id, key: "page|bot" };
         void sendOnce(bot, (attempt) => (attempt.asks(), new Promise(() => {})), as);

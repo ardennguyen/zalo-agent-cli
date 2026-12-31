@@ -51,6 +51,8 @@ export const STATE_FIELDS = Object.freeze([
     "autoDeleteTtl",
     "accountKind",
     "accountVerified",
+    "officialAccount",
+    "emojiStatus",
     "isFriend",
     "mention",
     "urgent",

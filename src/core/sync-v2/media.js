@@ -56,7 +56,8 @@ import { SNIFF_HEAD_BYTES, sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
 import { jpegTwinUrl } from "../../utils/jpeg-twin.js";
 import { checkDiskRoom, noteUsageBytes } from "../storage-quota.js";
-import { mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaStore } from "../deploy-policy.js";
+import { mediaWaitsForOpen, resolveMediaOnOpen, resolveMediaPhotos, resolveMediaStore } from "../deploy-policy.js";
+import { hdCopyOf, photoAddresses, removeMediaCopies } from "../photo-copies.js";
 import { loadCloudKey } from "../cloud-key-store.js";
 
 /**
@@ -780,6 +781,8 @@ function fileStamp(file) {
  *   instead of hoping it is among the newest `limit` rows of its thread
  * @param {Set<string>|string[]} [opts.kinds] - restrict to these attachment kinds
  * @param {Set<string>|string[]} [opts.store] - the kinds the account keeps (tests); default: its `media.store` policy
+ * @param {boolean} [opts.photosBoth] - keep an HD photo twice, as `media.photos: "both"` says (tests); default: the
+ *   account's policy. Only what is fetched now: a photo saved before stays as it is (../photo-copies.js)
  * @param {{threads: Set<string>, maxBytes: number}|null} [opts.onOpen] - the conversations whose videos and large files
  *   wait until opened (tests); default: the account's `media.onOpen` policy. A run with `msgIds` fetches them
  * @param {number} [opts.limit=-1] - opt-in bound on the messages considered; -1 (default): every one still missing its file
@@ -874,6 +877,7 @@ export async function downloadSyncedMedia(opts = {}) {
     // it (`msgIds`: a media view). Every other run leaves them pending, a sync's media stage included.
     const onOpen = msgIds ? null : opts.onOpen !== undefined ? opts.onOpen : resolveMediaOnOpen(storeOwner);
     let waiting = 0;
+    const photosBoth = opts.photosBoth ?? resolveMediaPhotos(storeOwner) === "both";
 
     // One definition of a conversation's folder. A caller holding a fresher map
     // passes it; everyone else gets the cache's, so the listener, `msg history`
@@ -941,9 +945,22 @@ export async function downloadSyncedMedia(opts = {}) {
                 waiting++;
                 continue;
             }
-            jobs.push({ row, att, url, index: index++ });
+            const photo = att.kind === "photo" && (att.url || att.hdUrl);
+            const { main, hd, hdSize } = photo ? photoAddresses(att, { both: photosBoth }) : { main: [url], hd: [] };
+            // The HD copy keeps to the same limits as the file itself; without it the photo is saved as the standard one.
+            const most = Math.min(
+                maxBytes || Infinity,
+                onOpen?.threads.has(String(row.threadId)) ? onOpen.maxBytes : Infinity,
+            );
+            jobs.push({ row, att, urls: main, hd: hdSize > most ? [] : hd, hdMost: most, index: index++ });
             if (thumbs && att.thumbUrl && att.url) {
-                jobs.push({ row, att: { ...att, kind: att.kind, isThumb: true }, url: att.thumbUrl, index: index++ });
+                jobs.push({
+                    row,
+                    att: { ...att, kind: att.kind, isThumb: true },
+                    urls: [att.thumbUrl],
+                    hd: [],
+                    index: index++,
+                });
             }
         }
     }
@@ -972,6 +989,9 @@ export async function downloadSyncedMedia(opts = {}) {
         oldGone: 0,
         // Past the window, not in zCloud, and no answer at all even after the retries: not gone, left pending.
         oldNoAnswer: 0,
+        // HD copies saved beside a photo (`media.photos: "both"`), and those that could not be had: the photo is there.
+        hdSaved: 0,
+        hdMissed: 0,
         // Saved from zCloud (the opt-in source), and zCloud attempts that failed.
         fromCloud: 0,
         cloudFailed: 0,
@@ -1144,7 +1164,9 @@ export async function downloadSyncedMedia(opts = {}) {
 
     const runJob = async (job) => {
         {
-            const { row, att, url } = job;
+            const { row, att, urls } = job;
+            // A photo has several addresses: one that is dead does not stop the others.
+            let url = urls.find((u) => retryDead || !deadLinks.has(u)) ?? urls[0];
             // The thread id, never the conversation name. A name is remote data:
             // it can hold a path separator, a shell metacharacter, a reserved
             // Windows device name, a right-to-left override, or 200 characters
@@ -1226,6 +1248,15 @@ export async function downloadSyncedMedia(opts = {}) {
                     return;
                 }
                 got = await fetchBytes(url, timeoutMs, download, signal);
+                // Gone at this address (an old one says so with a 5xx): the photo's next one is asked.
+                const gone = () => got.code === "not-found" || (pastWindow && got.code === "server-error");
+                for (const next of urls.slice(urls.indexOf(url) + 1)) {
+                    if (got.ok || got.aborted || !gone()) break;
+                    if (!retryDead && deadLinks.has(next)) continue;
+                    if (got.code === "not-found" ? !justSent(row, now) : !item) deadLinks.add(url);
+                    url = next;
+                    got = await fetchBytes(url, timeoutMs, download, signal);
+                }
                 // Stopped mid-request: not a failure, and the row stays pending.
                 if (got.aborted) return "stopped";
                 // Past the window, not in zCloud, and no answer at all: a dropped or stale connection says nothing
@@ -1421,7 +1452,58 @@ export async function downloadSyncedMedia(opts = {}) {
                 source,
                 path,
             });
+            // From zCloud there is one picture only.
+            if (job.hd.length && source === "cdn" && url !== job.hd[0]) {
+                if ((await saveHdCopy(job, url, path)) === "stopped") return "stopped";
+            }
         }
+    };
+
+    /** Keep a photo's HD picture beside its main copy. The photo is saved: whatever goes wrong here is only counted. */
+    const saveHdCopy = async ({ row, att, hd, hdMost, index }, mainUrl, mainPath) => {
+        if (outOfRoom()) {
+            stopAll = true;
+            return;
+        }
+        const missed = (why) => {
+            stats.hdMissed++;
+            onProgress({ phase: "hd-missed", msgId: row.msgId, kind: att.kind, detail: why });
+        };
+        let got = null;
+        for (const url of hd) {
+            if (url === mainUrl || (!retryDead && deadLinks.has(url))) continue;
+            got = await fetchBytes(url, timeoutMs, download, signal);
+            if (got.aborted) return "stopped";
+            if (got.ok) break;
+            if (got.code === "not-found" && !justSent(row, now)) deadLinks.add(url);
+        }
+        if (!got?.ok) return missed(got?.reason ?? "its addresses are gone");
+        const sniffed = sniffMedia(got.buf);
+        if (!sniffed?.mime?.startsWith("image/")) return missed("what came is not a picture");
+        if (got.buf.length > hdMost) return missed("it is larger than the limit");
+        // Recalled or deleted while the HD picture was on its way: nothing is kept of it.
+        if (!fs.existsSync(mainPath)) return;
+        try {
+            writeSealedMedia(
+                hdCopyOf(mainPath),
+                scope,
+                {
+                    msgId: row.msgId,
+                    att: index,
+                    hd: true,
+                    mime: sniffed.mime,
+                    mimeFrom: "bytes",
+                    animated: sniffed.animated,
+                    ext: sniffed.ext,
+                },
+                got.buf,
+            );
+        } catch (e) {
+            return missed(`write: ${e.message}`);
+        }
+        stats.hdSaved++;
+        stats.bytes += got.buf.length;
+        noteUsageBytes(got.buf.length, { ownId });
     };
 
     try {
@@ -1432,6 +1514,16 @@ export async function downloadSyncedMedia(opts = {}) {
     // A stop that landed after the last file finished interrupted nothing.
     if (stats.attempted >= jobs.length) stats.interrupted = false;
     return stats;
+}
+
+/** The bytes of the HD copy beside a photo, 0 without one. */
+function hdCopySize(localPath) {
+    const hd = hdCopyOf(localPath);
+    try {
+        return fs.existsSync(hd) ? (mediaPlainSize(hd) ?? 0) : 0;
+    } catch {
+        return 0;
+    }
 }
 
 /**
@@ -1474,7 +1566,7 @@ export async function pruneDownloadedMedia(opts = {}) {
         try {
             fs.statSync(row.localPath);
             // The plaintext size, from the sealed header (no key needed).
-            size = mediaPlainSize(row.localPath) ?? 0;
+            size = (mediaPlainSize(row.localPath) ?? 0) + hdCopySize(row.localPath);
         } catch {
             // Already gone from disk -- still worth clearing the stale pointer.
             stats.missing++;
@@ -1492,7 +1584,7 @@ export async function pruneDownloadedMedia(opts = {}) {
             continue;
         }
         try {
-            fs.rmSync(row.localPath, { force: true });
+            removeMediaCopies(row.localPath);
             clearMessageLocalPath(row.msgId, now);
             stats.deleted++;
             stats.bytes += size;

@@ -332,6 +332,17 @@ export const GUARDS = Object.freeze({
             `delete the oldest stored photos and files of account ${t.ownerId ?? "(active)"}, those of messages before ` +
             `${t.before}, until ${t.maxBytes} bytes are freed; the messages and their text stay`,
     },
+    "db.mediaCleanup": {
+        cli: "db media-cleanup",
+        mcp: null,
+        irreversible: true,
+        what: (t) =>
+            t.action === "zip"
+                ? `write the files of check ${t.id ?? "(no id)"} of account ${t.ownerId ?? "(active)"} unencrypted into its data ` +
+                  "folder, as a ZIP that is kept for 24 hours"
+                : `delete the stored files check ${t.id ?? "(no id)"} of account ${t.ownerId ?? "(active)"} lists` +
+                  `${t.what === "again" ? ", those that can be had again" : ""}; the messages and their text stay`,
+    },
     "fleet.purge": {
         cli: "fleet purge",
         mcp: null,

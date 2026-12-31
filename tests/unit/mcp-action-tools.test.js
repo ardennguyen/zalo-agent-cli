@@ -960,6 +960,20 @@ describe("zalo_group details", () => {
         });
     });
 
+    it("invite_boxes marks an invitation to a community, by the group's type alone", async () => {
+        const invitations = [2, 1, 0, undefined].map((type) => ({
+            groupInfo: { groupId: GROUP, name: "G", totalMember: 500, type },
+        }));
+        const { api } = fakeApi({ getGroupInviteBoxList: { total: 4, invitations } });
+        const { body } = await tools({ api }).call("zalo_group", { action: "invite_boxes", details: true });
+        assert.deepEqual(
+            body.invitations.map((i) => i.community),
+            [true, undefined, undefined, undefined],
+        );
+        const plain = await tools({ api }).call("zalo_group", { action: "invite_boxes" });
+        assert.equal("community" in plain.body.invitations[0], false);
+    });
+
     it("blocked adds the picture, and info the ids and flags Zalo keeps", async () => {
         const more = {
             getGroupBlockedMember: { blocked_members: [{ id: PEER, dName: "P", avatar: "https://pic.example/p.jpg" }] },

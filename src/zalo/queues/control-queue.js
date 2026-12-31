@@ -84,6 +84,7 @@ const KNOWN = new Map([
     ["oa/unblock", { kind: "oa-block", handler: "control-events" }],
     ["sticker/sync", { kind: "stickers", handler: "control-events" }],
     ["poll", { kind: "poll", handler: "control-events" }],
+    ["emoji_status", { kind: "emoji-status", handler: "control-events" }],
     // Known, and nothing to do: what each is for, and why this client has nothing to change.
     [
         "media_send2me",
@@ -98,13 +99,6 @@ const KNOWN = new Map([
     ["photo/renew_link", { kind: "renew-link", handler: "listener" }],
     ["file/renew_link", { kind: "renew-link", handler: "listener" }],
     ["video/renew_link", { kind: "renew-link", handler: "listener" }],
-    [
-        "emoji_status",
-        {
-            kind: "emoji-status",
-            ignored: "the status emoji Zalo paints beside a contact; this client neither keeps nor shows one",
-        },
-    ],
     [
         "contact_tab",
         {

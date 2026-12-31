@@ -66,6 +66,7 @@ import {
     mediaInfo,
     removeMediaTemp,
 } from "../core/media-deliver.js";
+import { bestCopyOf, isHdCopy } from "../core/photo-copies.js";
 import { ensureMediaServed } from "../core/media-route.js";
 import { SNIFF_HEAD_BYTES, sniffMediaType } from "../core/media-type.js";
 import { describeZaloError } from "../core/sync-v2/board.js";
@@ -101,6 +102,7 @@ import {
     withDetails,
     withReactions,
 } from "../core/message-extras.js";
+import { mediaCleanedOf } from "../core/media-cleanup.js";
 import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
@@ -127,7 +129,8 @@ import { groupMemberUids, fetchMemberNames, memberRole, MEMBER_BATCH } from "../
 import { getGroupInfoWatched, recordOwnExit, goneFields, goneGroupMap, sendRefusal } from "../core/group-exit.js";
 import { departureMessage, planLeave, runLeave } from "../core/group-departure.js";
 import { FOCUS_LISTS, focusPage } from "../core/focus-lists.js";
-import { askGroupFaces } from "../core/member-lookup.js";
+import { takeFrozenRead } from "../core/group-picture.js";
+import { askGroupFaces, readGroupAgain } from "../core/member-lookup.js";
 import { groupFace, profileExtraOrError } from "../core/mutual-groups.js";
 import { recentConversations } from "../core/recent-conversations.js";
 import { chatEventOf } from "../core/chat-events.js";
@@ -135,12 +138,14 @@ import { storedBlockSharing } from "../core/block-sharing.js";
 import { accountKindFields } from "../core/account-kind.js";
 import { pictureOf } from "../core/pictures.js";
 import { profileFields } from "../core/people-details.js";
+import { emojiStatusFields, refreshEmojiStatuses } from "../core/emoji-status.js";
 import { star, starredPage, unstar } from "../core/stars.js";
 import { strangerWarning } from "../core/stranger-rank.js";
 import { conversationFields, removalOf } from "../core/conversation-list.js";
 import { conversationStateReader, rereadConversationState, STATE_FIELDS } from "../core/conversation-state.js";
 import { callReadAll, describeReads, READ_NAMES, ReadUsageError } from "../zalo/reads.js";
 import "../core/local-reads.js";
+import { TranslateError } from "../core/translate.js";
 import { REPEAT_MODES, WEEKDAYS, repeatFields, repeatOf } from "../zalo/repeat-rule.js";
 import { ENUMS, buildWrite, callWrite, describeWrites, WRITE_NAMES, WRITES } from "../zalo/writes.js";
 import { describeReadState, readOnZalo } from "../core/read-state.js";
@@ -183,7 +188,14 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, keepUnseen, renameLabel, setLabelConversations } from "../core/label-edit.js";
+import {
+    createLabel,
+    deleteLabel,
+    keepUnseen,
+    labelsUnseen,
+    renameLabel,
+    setLabelConversations,
+} from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
@@ -248,7 +260,7 @@ import {
     toolNeed,
 } from "./routed-threads.js";
 import {
-    hiddenReadsMiddleware,
+    hiddenChatsMiddleware,
     keepHiddenSearches,
     labelsLeftOut,
     listedReminderThreads,
@@ -823,6 +835,8 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false, account = { own
         hasAttachment: m.has_attachment ? true : undefined,
         mediaInCloud: cloudOwnId && inCloudIndex(m, cloudOwnId) ? true : undefined,
         mediaCloud: cloudPlaceOf(m, account) ?? undefined,
+        // Its file was cleaned away: when, by whom, and where it can be had again (null: nowhere).
+        mediaCleaned: mediaCleanedOf(m, account.ownId) ?? undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled"), `delete-for-everyone` (by a group's
@@ -1241,8 +1255,10 @@ export function registerTools(
         (handler, tool = "zalo_send_message") =>
         (...args) => {
             const who = callerOf(args[0]?.consumer ?? null);
+            // As it is when the call comes in: a chat hidden while its message waits here still gets it.
+            const toHidden = isHiddenTarget(args[0]?.threadId);
             /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */
-            const refusal = () => {
+            const refusal = (attempt) => {
                 const target = args[0]?.threadId;
                 if (router && target !== undefined && target !== null && target !== "") {
                     const t = String(target);
@@ -1257,6 +1273,8 @@ export function registerTools(
                         return err(`${d.code}: ${d.message}`);
                     }
                 }
+                // One let through before its chat was hidden still goes out.
+                if (toHidden && !attempt?.accepted) return err(HIDDEN_THREAD);
                 return null;
             };
             const run = async () => {
@@ -1264,7 +1282,7 @@ export function registerTools(
                 // (`wentOut.unsure`).
                 const asked = { open: false };
                 const send = async (attempt) =>
-                    refusal() ??
+                    refusal(attempt) ??
                     watchClientIds(
                         () => (asked.open = true),
                         () => handler(...args, who, attempt, asked),
@@ -1720,8 +1738,19 @@ export function registerTools(
     const hiddenSet = () => hiddenChatsFor(ownIdOf(api) ?? "", { stateDir: accountDir ?? null });
     const hiddenMode = () => resolveHiddenChats({ config, accountId: ownIdOf(api) ?? undefined }).mode;
     const hiddenIds = () => (hiddenMode() === "include" ? [] : [...hiddenSet().ids]);
-    const isHiddenThread = (id) =>
-        id !== undefined && id !== null && hiddenMode() !== "include" && hiddenSet().isHidden(id);
+    /** Which chats are hidden, by the setting as it is now: read once here, for a reply that asks about many ids. */
+    const hiddenNow = () => {
+        if (hiddenMode() === "include") return () => false;
+        const set = hiddenSet();
+        return (id) => id !== undefined && id !== null && set.isHidden(id);
+    };
+    const isHiddenThread = (id) => hiddenNow()(id);
+    /** The same for the conversation a call names: `me` and the account's own id are My Documents. */
+    const isHiddenTarget = (id) => {
+        if (isHiddenThread(id)) return true;
+        const self = String(id ?? "").toLowerCase() === "me" || (Boolean(id) && String(id) === String(ownIdOf(api)));
+        return self && send2meIds().some(isHiddenThread);
+    };
     const eventsView = (list) => {
         const set = hiddenSet();
         const mode = hiddenMode();
@@ -1789,8 +1818,8 @@ export function registerTools(
 
     // The one tool layer (./tool-layer.js), outermost first: the ids in one form, one lookup of what the call names
     // (./call-lookup.js), the Zalo Bot conversations, the fleet lease (before presence, so a tool whose lease ended
-    // wakes nothing), the daemon's presence, the caller's access and agent presence, hidden chats left out of the
-    // reads (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
+    // wakes nothing), the daemon's presence, the caller's access and agent presence, the hidden chats
+    // (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
     // the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
@@ -1805,10 +1834,11 @@ export function registerTools(
         leaseMiddleware(),
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
-        hiddenReadsMiddleware({
+        hiddenChatsMiddleware({
             look,
             err,
-            isHidden: isHiddenThread,
+            hiddenNow,
+            isHiddenTarget,
             anyHidden: () => hiddenIds().length > 0,
             hiddenText: HIDDEN_THREAD,
         }),
@@ -3228,6 +3258,11 @@ export function registerTools(
                     return err(e.notTheCache ? e.message : `The local cache could not be read: ${e.message}`);
                 }
             }
+            // The newest page is the conversation being opened: a group nobody could write in is read again beside it,
+            // so that this ends here when it ended on Zalo.
+            if (before === undefined && !lastMsgId && threadType !== THREAD_USER && takeFrozenRead(threadId)) {
+                readGroupAgain(api, threadId, { ownId: ownIdOf(api) || null });
+            }
             try {
                 // The cache is the better source and usually the only one that
                 // answers: Zalo returns an empty set for the socket history
@@ -3387,7 +3422,10 @@ export function registerTools(
                     .enum(["inline", "link", "tempfile"])
                     .optional()
                     .describe("inline, link or tempfile (omit for the server default)"),
-                size: z.enum(["thumb"]).optional().describe("Only the small picture"),
+                size: z
+                    .enum(["thumb", "standard"])
+                    .optional()
+                    .describe("thumb: small picture; standard: not the HD one"),
                 open: z.boolean().optional().describe("Also open it in this machine's viewer (local stdio only)"),
             }),
         },
@@ -3505,6 +3543,8 @@ export function registerTools(
                         msgIds: [String(row?.msgId ?? msgId)],
                         limit: 1,
                         concurrency: 1,
+                        // One that somebody had cleaned comes back when it is opened; one a rule removed does not.
+                        includePruned: Boolean(getMessageById(msgId)?.mediaCleanedBy),
                         mediaRoot: process.env.ZALO_MEDIA_DIR || mediaConfig.downloadDir || undefined,
                     });
                     localPath = getMessageById(msgId)?.localPath || null;
@@ -3551,13 +3591,24 @@ export function registerTools(
                 // The cached file stays sealed (keystore/media-seal.js): it is delivered inline, as a link served from
                 // the sealed file, or as a private decrypted copy (src/core/media-deliver.js).
                 // Typed by the file's own bytes (a header written at download, or its head read once).
-                const info = mediaInfo(localPath, { scope: mediaScope(), msgId: row?.msgId ?? msgId });
-                const pick = choose(info.size, info.type);
+                const infoOf = (file) => mediaInfo(file, { scope: mediaScope(), msgId: row?.msgId ?? msgId });
+                let info = infoOf(localPath);
+                let pick = choose(info.size, info.type);
                 if (pick.error) return err(pick.error);
+                // A photo kept twice (`media.photos`): a link asked for gives the HD copy unless the standard one is
+                // named. Else it is the standard one, a JPEG that any client can show.
+                const best = bestCopyOf(localPath, { standard: size === "standard" || deliver !== "link" });
+                if (best !== localPath) {
+                    info = infoOf(best);
+                    const hdPick = choose(info.size, info.type);
+                    if (hdPick.mode === "link") [localPath, pick] = [best, hdPick];
+                    else info = infoOf(localPath);
+                }
                 // A JPEG XL picture stays cached as Zalo keeps it; where it would go inline, the JPEG copy Zalo serves
                 // of it goes instead (fetched now, not kept), as Zalo does.
                 if (
                     info.type === "image/jxl" &&
+                    !isHdCopy(localPath) &&
                     pick.mode === "link" &&
                     choose(info.size, "image/jpeg").mode === "inline"
                 ) {
@@ -3606,6 +3657,7 @@ export function registerTools(
                     ...(info.videoCodec ? { videoCodec: info.videoCodec } : {}),
                     ...(info.audioCodec ? { audioCodec: info.audioCodec } : {}),
                     ...(info.animated ? { animated: true } : {}),
+                    ...(isHdCopy(localPath) ? { hd: true } : {}),
                     ...(out.url ? { url: out.url, auth: out.auth } : {}),
                     ...(out.path ? { path: out.path, opened: pick.open } : {}),
                     ...(out.expiresAt ? { expiresAt: new Date(out.expiresAt).toISOString() } : {}),
@@ -3939,6 +3991,8 @@ export function registerTools(
                     ownId,
                     readGroups: nameCache?.groupsRead === true,
                 });
+                // The statuses are read beside the reply; a client is told when they changed.
+                if (kinds) void refreshEmojiStatuses(api);
                 const namesPending = askNames(api, dmIds, { kinds, stateFile: parkedNames() }) || facesPending;
                 const [stateOf, blocked] = readTogether(() => [
                     kinds ? conversationStateReader() : null,
@@ -3969,9 +4023,11 @@ export function registerTools(
                         readState: describeReadState(read),
                         ...fields,
                         ...stateOf?.(id, read),
+                        ...(kinds && !isGroup && fields.accountKind === "person" && emojiStatusFields(api, id)),
                         ...(avatarUrl && { avatarUrl }),
                         ...(members > 0 && { memberCount: members }),
                         ...(face?.sendLocked && { sendLocked: true }),
+                        ...(face?.sendFrozen && { sendFrozen: true }),
                         ...(!avatarUrl && face?.avatarMembers && { avatarMembers: face.avatarMembers }),
                         // Listed because the policy shows hidden chats: marked, so a page can keep it apart.
                         ...(hidden.isHidden(id) && { hidden: true }),
@@ -4328,6 +4384,10 @@ export function registerTools(
             annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
         },
         async ({ self, phone, username, userId }) => {
+            const emojiStatusOf = async (id) => {
+                await refreshEmojiStatuses(api);
+                return emojiStatusFields(api, id);
+            };
             try {
                 if (self) {
                     const info = await api.fetchAccountInfo();
@@ -4349,6 +4409,7 @@ export function registerTools(
                         zaloName: p.zaloName || null,
                         phoneNumber: p.phoneNumber || null,
                         avatar: p.avatar || null,
+                        ...(ownId && (await emojiStatusOf(ownId))),
                         profile: p,
                     });
                 }
@@ -4371,6 +4432,7 @@ export function registerTools(
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         ...(await shared(found)),
+                        ...(found && (await emojiStatusOf(found))),
                         ...profileFields(user),
                         user: user || null,
                     });
@@ -4387,6 +4449,7 @@ export function registerTools(
                         ...(found && accountKindFields(found, { api, profile: user })),
                         avatar: user?.avatar || null,
                         ...(await shared(found)),
+                        ...(found && (await emojiStatusOf(found))),
                         ...profileFields(user),
                         user: user || null,
                     });
@@ -4402,6 +4465,7 @@ export function registerTools(
                     displayName: personNameFields(userId, changed).displayName ?? (cachedDisplayName(userId) || null),
                     avatar: changed?.avatar || null,
                     ...(await shared(userId)),
+                    ...(await emojiStatusOf(userId)),
                     ...profileFields(changed),
                     ...accountKindFields(userId, { api, profile: changed }),
                     ...(await strangerWarning(api, userId, changed)),
@@ -5235,7 +5299,10 @@ export function registerTools(
     );
 
     /** A conversation the label list does not show, or did not when it was read. */
-    const unseenOnLabels = (c) => isHiddenThread(c) || labelsLeftOut(ownIdOf(api) ?? null, c);
+    const unseenOnLabels = () => {
+        const [isHidden, account] = [hiddenNow(), ownIdOf(api) ?? null];
+        return (c) => isHidden(c) || labelsLeftOut(account, c);
+    };
 
     // --- zalo_label ---
     tools.registerTool(
@@ -5295,7 +5362,7 @@ export function registerTools(
             try {
                 if (action === "list") {
                     const res = await api.getLabels();
-                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, isHiddenThread);
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, hiddenNow());
                     return ok({
                         action: "list",
                         labelData: Array.isArray(res?.labelData) ? res.labelData : [],
@@ -5325,7 +5392,7 @@ export function registerTools(
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
-                        isUnseen: isHiddenThread,
+                        isUnseen: hiddenNow(),
                         guard: (found, conversations) =>
                             gate(
                                 "label.delete",
@@ -5344,6 +5411,7 @@ export function registerTools(
                     }
                     // Only a label dropped from the list is asked about; knowing which takes the current list.
                     const current = (await api.getLabels())?.labelData;
+                    if (labelsUnseen(current, labelData, hiddenNow())) return err(HIDDEN_THREAD);
                     const removed = removedLabels(current, labelData);
                     const held = await gate(
                         "label.update",
@@ -5355,10 +5423,10 @@ export function registerTools(
                     if (held) return held;
                     // The list left out the account's hidden chats: a label that stays keeps them.
                     const updated = await api.updateLabels({
-                        labelData: keepUnseen(current, labelData, unseenOnLabels),
+                        labelData: keepUnseen(current, labelData, unseenOnLabels()),
                         version: Number(version),
                     });
-                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, isHiddenThread);
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, hiddenNow());
                     return ok({
                         action: "update",
                         success: true,
@@ -5512,6 +5580,10 @@ export function registerTools(
                         const all = await api.getAllFriends();
                         if (Array.isArray(all)) noteProfiles(all);
                         const { total, friends } = friendsFrom(all, limit, { details });
+                        if (details) {
+                            await refreshEmojiStatuses(api);
+                            for (const f of friends) Object.assign(f, emojiStatusFields(api, f.userId));
+                        }
                         return ok({ action, total, count: friends.length, truncated: friends.length < total, friends });
                     }
                     case "alias": {
@@ -5862,6 +5934,12 @@ export function registerTools(
                 const { data, paging } = await callReadAll(api, name, args || {});
                 return ok({ name, data: data ?? null, ...(paging?.note && { note: paging.note }) });
             } catch (e) {
+                // Why a message was not translated, as data beside the sentence: a stable code, and whether asking
+                // again can help.
+                if (e instanceof TranslateError) {
+                    const { message, code, canRetry } = e;
+                    return { ...err(message), structuredContent: { error: message, code, canRetry } };
+                }
                 if (!(e instanceof ReadUsageError)) console.error("[mcp-tools] zalo_read error:", e.message);
                 return err(e.message);
             }
@@ -5923,7 +6001,7 @@ export function registerTools(
                 if (name === "recent-search-update" && !dryRun && hiddenIds().length > 0) {
                     const { data: now } = await callReadAll(api, "recent-searches", {});
                     const typeOf = (id) => resolveThreadType(id);
-                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, isHiddenThread, typeOf) };
+                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, hiddenNow(), typeOf) };
                 }
                 const data = await callWrite(api, name, sent, { dryRun: dryRun === true });
                 return ok(dryRun ? data : { name, data: data ?? null });

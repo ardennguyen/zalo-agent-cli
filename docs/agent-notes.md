@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **360** invokable leaves (251 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **362** invokable leaves (253 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -772,6 +772,20 @@ with a lost or half-restored database the files are the only copy.
 A tenant spread over several hosts is summed per host only: the console reads `/zalo/admin/usage` and pushes
 per-account caps.
 
+**`db media-cleanup` (2026-12-31) deletes by a list a person agreed to** (`src/core/media-cleanup.js`): the check writes every
+file down in `media_cleanup_items` (size, time, message ids, extra files, where it can be had again), and the run compares
+each one with that before it goes. It and `db purge-media` remove a file through the same `createFileRemover`
+(`src/core/media-purge.js`), which asks who else uses it: a change there changes both. The outcome of an entry is written in the
+transaction that clears its pointers, so a killed run repeats at most one file, which it then finds gone. `stop()` of the
+daemon leaves a run `running` for the next process; a person's stop makes it `stopped`. For a stopped account the
+controller runs a child that holds `daemon.lock`, and `src/commands/fleet.js` ends it before any start. A row cleaned by
+somebody has `mediaCleanedBy` beside `mediaPrunedAt`; a purge leaves the first NULL, and only a row with it is fetched again
+by `zalo_view_media`: opening a message must not undo a retention rule. The run asks where a file can be had again once
+more, page by page: nobody agreed to losing one the check found somewhere. In the controller a stop must never reach `goOn`, what a
+child reads is shared for a moment (a poll must not start a process each time), and a child ends when the account's lease is lost.
+A child must always be able to end: whatever it does after the last file (two walks that only measure) looks at `walks.ended`, and
+`release` kills it after 3 seconds; a new long step there needs the same.
+
 **`db purge-media` (2026-12-28) is the same writer, asked for by a console with its own storage levels**
 (`src/core/media-purge.js`): files only, by a day and a number of bytes, blind to every quota clock, no retention floor.
 It leaves what the quota purge leaves (`localPath` NULL, `mediaPrunedAt` set), so every reader already knows the result.
@@ -1122,8 +1136,10 @@ the old names and made `threadType` the words `"dm"` / `"group"` in every MCP in
 | reading position | `cursor` | from a read or wait reply, back into `since` or `zalo_mark_read` |
 | the action tools' objects (3.0) | `groupIds`, `photoId(s)`, `autoReplyId`, `quickMessageId(s)`, `catalogId`, `productId(s)`, `bankAccountId`, `stickerId(s)`, `packId`, and `gifId` inside `gif` | one name per kind of object, each from the listing action that returns it; never a bare `id` (a guard's `target` uses the same names) |
 | the message a tool call answers (3.11) | `forMsgId` | a msgId; a delivered message's `call.forMsgId`; an optional input of every tool and of `zalo_inbox` `brief`, `assistant`: the call is decided by that message's sender's rule |
-| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
-| what a message shows | `media`, `file`, `link`, `contact`, `location`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
+| a phone call in a chat | `phoneCall` | `{missed, reason, video, duration, sim?}` on a history row and a live message; never `call`, which is the sender's rule an agent reads |
+| a group call's line | `groupCall` | `{video, startedAt, endedAt, duration}` on a row of type `group_call`; null for what Zalo's line does not carry |
+| who deleted a message for everyone | `removedBy` | `{userId, displayName, alias, zaloName}` beside `removed: "delete-for-everyone"`, null when Zalo does not say; not `deletedBy` |
+| what a message shows | `media`, `file`, `link`, `contact`, `location`, `liveLocation`, `liveVideo`, `bank`, `replyTo.thumb` | only with `details: true`; built once in `src/core/message-extras.js` for history, live messages and `msg history` |
 | the people a group without a picture is drawn from (4.10) | `avatarMembers` | `[{userId, name, avatarUrl}]` in the order of their places, only when the group has no picture; chosen once in `src/core/group-picture.js`, never a request for it alone |
 | what a line of the board is about | `poll`, `note`, `reminder` | `{pollId, act}`, `{noteId, act, title}`, `{reminderId, act, ...}` on a history row and a live message; the id is read from the line's data, never from its words |
 | a message's marks | `forwarded`, `urgency`, `countUnread`, `expiresAt` | on a history row and a live message, only when set |
@@ -1462,7 +1478,7 @@ completed with it. *(Superseded 2026-10-28: every session is now asked up front,
 **Counters.** `reqId` is `req_<n>` from one counter; `ussidx` counts the sessions of a run from 0 (it was 0 for every
 session, and `reqId` carried the session id). `deviceName` stays the honest label (decision D4).
 
-**A release names why.** 0 cancelled, 1 finished, 2 failed, 3 outdated, acknowledged within 3 s and three attempts. The
+**A release names why.** 0 cancelled, 1 finished, 2 failed, 3 timed out, acknowledged within 3 s and three attempts. The
 phone's own "no" releases with its reason; a run that did not settle its window releases with 2 (it always sent 1
 before, and twice for a session already released). A session released before its request was acknowledged is released
 the moment the ack lands. Sessions are written to `accounts/<ownId>/sync/open-sessions.json` when requested and
@@ -1816,7 +1832,7 @@ connection. 20,000 lookups take 150 ms. The index builds in 0.3 s per 57,000 row
 
 **The phone serves about 32 open sessions and then stops.** Message sessions were released only at the end of the run
 (only the conversation session was released at once). The first full run stored 29 shards, had 3 in flight, and went
-silent; the phone then showed no sync status, and the next start found 32 sessions open to release as outdated. The restore now lets go of a session when it has what it
+silent; the phone then showed no sync status, and the next start found 32 sessions open to release as timed out. The restore now lets go of a session when it has what it
 asked for: each shard's session is released
 as soon as it is stored (finished, or failed when it had an error), in the retry round too. The channel sends one
 release per session however many callers ask. *(Superseded 2026-10-28: a run's sessions are released together, not
@@ -1963,7 +1979,9 @@ are retried after 0, 5, 5 and 10 s; a 4xx/5xx moves to the next zCloud domain of
 URLs are asked for through a 500 ms window (ended early by 50 waiting callers or 100 waiting ids), 100 to a request, and
 reused for 60 s, no longer, because a signed URL is not something to write down.
 `usage-mycloud`, `family-usage` and the family viewer key are read-only reads (`getMyCloudUsage`, `getFamilyUsage`,
-`getFamilyViewerKey`); nothing calls them yet, and which key the family reads want is not measured.
+`getFamilyViewerKey`). `family-usage` takes the account's own key on the zCloud host; the family's profile
+(`getFamilyProfile`) is another service, `zfamily` in the service map, with the header `zfamily-viewer-key` and the
+family's key pair. Its answer was not yet seen for an account with a family plan.
 
 **Item shape.** The blob's key and versions are the item's top-level `encryptInfo {encryptKey, keyVersion, algoVersion,
 cloudUrl}`. `mediaInfo.mediaExtInfo {data, encryptInfo {encryptKey, encryptVer}}` is the file-name and thumbnail
@@ -2008,7 +2026,7 @@ its sessions with the phone and needs no new registration. The store accepts eve
 
 ## Reads: Zalo's read-only endpoints (v3.0, 2026-10-26)
 
-**What it is.** `src/zalo/reads.js` is a table of 48 reads (41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
+**What it is.** `src/zalo/reads.js` is a table of 49 reads (48 until `translate`, 2026-12-31; 41 until 2026-12-26, when the galleries, the sticker packs, one effect and the AI stickers were added; 42 until the todo reads were removed on 2026-10-28; 40 at first; the closing sweep added `blocksharing-list` and the local `voice-transcript`): for each, the service-map host, the path, the
 command id and the body it encrypts into `params`. They all use the session cipher (a GET with `params` in the query, or a POST with `params` in the form
 body); the two login-host reads (`check-update`, `server-settings`) have plain replies, with `data` unencrypted.
 `callRead` sends one; `buildRead` shows the request without sending it. Surfaces: `read list` and `read run`
@@ -2599,7 +2617,7 @@ dir, so nothing here opened a second socket on it: every call was a plain HTTP o
 
 The three todo reads (`todo-get`, `todo-list`, `todo-verify`) and the six todo writes (`todo-create`, `todo-update`,
 `todo-status`, `todo-ding`, `todo-ding-ack`, `todo-delete`) are gone, with the todo status enum, their tests and their
-lines in the docs. There are 48 reads and 28 writes now, and 26 of the 28 writes have been seen working.
+lines in the docs. There are 49 reads and 28 writes now, and 26 of the 28 writes have been seen working.
 
 **Why.** The owner reported that Zalo's To-Do mini app (`task.chat.zalo.me`) still opens but picking people no longer
 works, and that the page does not load in a plain browser (which proves nothing alone: it is a mini app that loads
@@ -2736,7 +2754,7 @@ each one means:
   `reset_cloud` answered by the forced walk rather than by emptying the index from one entry.
 - **Known, nothing to do**, with the reason in the map (`ignored` in src/zalo/queues/control-queue.js,
   `IGNORED_ACTIONS` and `IGNORED_COMMANDS` in src/core/unknown-acts.js): `media_send2me` (the My Cloud media panel; the
-  zCloud index follows cmd 620/621, not this), `emoji_status`, `contact_tab`,
+  zCloud index follows cmd 620/621, not this), `contact_tab`,
   `transfer_msg/transfer_after_login` (read by `login`'s auto sync; a daemon never starts a phone-backed restore, and
   its `temp_key` is never logged or stored), 602 `recent_search`, cmd 530 (the download marks of
   shared files).
@@ -3031,6 +3049,16 @@ translated. And the phone's copy replaced the whole record of a message that had
   Zalo), and the daemon's `findOpaqueIds`, which asks for what readers and the one pass over old tags
   (`noteStoredOpaqueIds`, in the index builder) noted. An id Zalo does not tell after two answers is matched by name
   (`byName`), only with the group's whole member list and one single member of that very name.
+- **A tag may come without an id** (`uid` empty or 0). `withTagIds` gives it one when the message is stored: the phone's
+  other id of the person when there is one (`gUid`), `-1` for a tag of everybody (type 1), else an id made of the message
+  and the name the tag shows (it begins with `NAMEDTAG`). That one is never sent to Zalo: it is noted as asked for already,
+  so the members of the group decide at once, by the rule above. The pass over old tags runs once more for them, with keys
+  of its own (`tagIdsNoted`, `tagIdsCursor`): where the earlier pass stopped says nothing of this one.
+- **A name is a guess, and stays marked as one.** `parseRawData` gives such a mention `byName: true`, the reply's
+  `mentions` too, and every check of "does it name the account" (`conversation-list.js`, `focus-lists.js`) skips it: a new
+  check must as well. Rules and routes read the live message's own ids only. Each message is compared on its own: one more
+  message with an id only a name told opens that id again (`wantOpaqueIds`) until today's members are compared. A member
+  whose joining was seen (`group_joins`, from live events only) after the oldest message with the id is not matched.
 - **`underLive`** joins the two records: the live one stays, the copy adds what is missing and its file addresses. A
   removal and a live message without its text (encrypted) are replaced as before.
 
@@ -3060,3 +3088,77 @@ thousand quick ones.
   one that never does fails with `notSent`, which a send may report as "nothing was sent". Not known means it may have left.
 - **The stall's line** says "running <tool or job> (n statements, s in the database, s at a stretch)" and the processor
   time: little of it in a long stall is waiting, for the disk or a lock. Give a new periodic job a name with `working()`.
+
+## Translating a message, two kinds of message, a frozen group (2026-12-31)
+
+All of it is written from Zalo's format and **not yet seen on a live account**.
+
+- **Translation** (`src/zalo/translate.js` sends, `src/core/translate.js` decides): a read by message id, never by free
+  text, so only what is in the cache and may be read can be handed to Zalo, and only one message a call. The hidden-chat
+  and routing checks of `zalo_read` therefore look at the named message's conversation (`readMessageId` in
+  `routed-threads.js`; `read run` asks `readConversations`). It is refused unless `features.ai_translation.enabled` is true: the login's settings and the later
+  ones both carry `features`, and either may hold it, so read it from `sessionSettings`, never from one of them. Mentions,
+  links and emoji go as ranges that Zalo gives back with new places; `putBack` puts the original words there, since the
+  words of the reply at those places may differ. The language is guessed on this machine from letters and common words, and
+  not guessed when unsure. A lost session is thrown as it is, not as a `TranslateError`.
+- **`live_location` and `theme`**: a live location holds only the first place; how later moves arrive is not known. Its
+  times may be seconds or milliseconds, so `millis` takes both.
+- **`sendFrozen`**: any bit of a group's `status`, from each read of the group and from the live group event
+  `update_status` (`data.status`). An event without a usable number has the group read again (`readGroupAgain`). A missed
+  event leaves it out of date, so it never blocks a send, and opening such a group (the newest page of `zalo_get_history`)
+  reads it again, at most once an hour (`takeFrozenRead`).
+
+## The rarer kinds of message (2026-12-31)
+
+Written from Zalo's format, **not yet seen on a live account**; whether a phone sends 25, 28, 29, 31, 32, 33, 44 or 53 in
+a sync is not known.
+
+- **One name for one kind.** The sync's number and the socket's name of a kind are one thing in Zalo's own table, so both
+  maps in `message-types.js` must give the same word. 21 is `chat.ecard`: it was `profile_card` from a sync and `card`
+  live, and a sync of a stored live card renamed it. `card` is kept, as the action (`show.profile`, stickers to send, …)
+  says which card it is. A live broadcast's card is `live_video`, not `video`: its address is no file.
+- **`chat.msg.update` (44) edits nothing.** It says that a live location or a live video ended, and is applied to that row
+  as `liveEndedAt` in its record (`markLiveEnded`). It is never stored; an update with another action is dropped.
+- **Rows under an old name** are corrected by `repairMessageKinds` in the index builder's thread: the type index finds
+  them, one kind after the other and 100 a step by rowid, each step one short transaction with its place kept in
+  `sync_state`, once per database. A new kind
+  added later to `OUTDATED_TYPES` needs a new done-key, or databases already done never look again.
+- **Who deleted a message for everyone** is read when the row is read (`removalOf`), from the line the phone keeps in the
+  removed message's params, so nothing stored had to change. A line that names the sender is a recall,
+  and so is, until the phone's id in it is known, a line of kind 36: that kind is both.
+
+- **The space of a shared zCloud plan** (`zcloud.family` of `account-status`): asked only on a paid plan or in its grace
+  period, as Zalo does, and the usage only when the profile names more than one person. The others' space is the family
+  usage's, the account's own is the sum of its services from the ordinary usage; somebody who has not accepted counts 0.
+- **The zCloud limit per file is in megabytes** (`cloud_media_file_size_limit`; 0 is no limit), and Zalo holds only
+  files and videos to it. The unit of `my_cloud_file_size_limit` is taken to be the same but nothing shows it, so
+  `perFileBytes` speaks of the first one only.
+- **"Who may call" has two old values.** 0 reads as friends only and 1 as friends and people talked to before
+  (`oldValues` in `src/core/profile-settings.js`). They are named when read and still refused when written.
+- **Official Accounts apart from the list.** Zalo leaves one out of the list, the total of unread messages and the
+  notifications unless `oaInfo.group_msg` of its profile is 0, or, where the profile has no such number, `topOut` of the
+  conversation's last message from it is absent or 1, or the account wrote there lately. `officialAccount` passes the two
+  numbers on, and `answered` says whether the account ever wrote there, not when; the engine applies no rule. `group_msg` is kept in `user_profile_types.groupMsg` and a profile without
+  `oaInfo` does not clear it; `topOut` is on the live message only (0 on ordinary ones too), never on the phone's copy.
+  The meaning of `topOut` 2 is not known.
+- **Emoji status** (src/core/emoji-status.js). A status names its person in `noisedOwnerId`, in the id form of every other
+  reply, and ends at `createdTime` + `duration` (ms). As Zalo does, the friends' list is one paged read, read again after
+  its `expireTime` (seconds) or a while (`debounceTime`, seconds) after a control `emoji_status` `add`/`delete`, a push
+  never sooner than a minute after the last read nor within the pause after a failed one; the
+  account's own status is taken from the control itself. Whether the friends' list names the account too is not known, so
+  its own status is left out until a push or the list names it. Nothing is asked before somebody wants a person's status,
+  nor where `emoji_status.enable` in the login settings is not 1 (Zalo's default is off). `pictureUrl` is the `thumb` of
+  `emoji-status-config`, `text` the status's own `caption`. Not yet seen with real statuses.
+
+## A photo's copies (2026-12-31)
+
+- **HD and standard are often one address.** In the messages looked at, `hdUrl` was the same as `url` wherever there was one: what
+  is saved already is the HD picture. The two forms are what differs: `…/jpg/….jpg` and `…/jxl/….jxl?jxlstatus=1`, the latter
+  where the message says `convertible: "jxl"` (`src/utils/jpeg-twin.js`).
+- **`localPath` is always the main copy**, and with `media.photos: "both"` the one any client can draw. The HD copy has no column:
+  it is `<localPath>.hd`, sealed with `hd: true`. Whatever deletes a message's file uses `removeMediaCopies`
+  (`src/core/photo-copies.js`), or takes it as an extra file (`media-purge.js`).
+- **Sizes, from real pictures** (KB for a million pixels): JPEG XL about 75, JPEG about 170. An HD picture of 3.5 million pixels is
+  about 270 KB as JPEG XL and 600 KB as JPEG; a standard one of 1.5 million 110 and 210.
+- **The HD copy never costs the photo.** It is fetched after the main copy is saved, within the same limits; a failure is counted
+  (`hdMissed`) and not tried again.

@@ -111,6 +111,17 @@ describe("settings: one map, one reply for `profile settings` and zalo_profile `
         assert.deepEqual(r.other, { some_new_key: "x" });
     });
 
+    it("names the two old values of who may call, and still refuses to write them", () => {
+        const meaning = (v) =>
+            describeSettings({ accept_stranger_call: v }).settings.find((s) => s.setting === "accept-call").meaning;
+        assert.equal(meaning(0), "friends only");
+        assert.equal(meaning(1), "friends + contacted");
+        assert.equal(meaning(3), "everyone");
+        assert.equal(meaning(9), null);
+        assert.match(settingValueError("accept-call", 0), /Invalid value/);
+        assert.match(settingValueError("accept-call", 1), /Invalid value/);
+    });
+
     it("writes focused-tabs under the key Zalo expects (archivedChatStatus), not the one it reports", async () => {
         const api = fakeApi({ updateSettings: "" });
         const r = await updateSetting(api, "focused-tabs", "0");

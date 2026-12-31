@@ -53,8 +53,8 @@ export const MAX_FAILED_RATIO = 0.5;
  */
 export const PARTITION_NOT_FOUND = 502;
 
-/** Release reasons for a sync session (cmd 591): cancelled by the person, finished, failed, outdated. */
-export const DISPOSE_REASON = Object.freeze({ CANCELLED: 0, SUCCESS: 1, ERROR: 2, OUTDATED: 3 });
+/** Release reasons for a sync session (cmd 591): cancelled by the person, finished, failed, timed out. */
+export const DISPOSE_REASON = Object.freeze({ CANCELLED: 0, SUCCESS: 1, ERROR: 2, TIMEOUT: 3 });
 
 const STATUS = new Map([
     [1, { kind: "active" }],

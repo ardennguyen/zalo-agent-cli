@@ -6,8 +6,9 @@ import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
+import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
-import { OPAQUE_ID, idPairs, opaqueIdsIn, underLive } from "./opaque-ids.js";
+import { OPAQUE_ID, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { readStorageFile } from "./keystore/config.js";
 import {
@@ -406,6 +407,33 @@ function openAndUpgrade(dbPath, freeFirst) {
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_opaque_ids_open ON opaque_ids(asked) WHERE uid IS NULL;
 
+    -- When somebody was first seen joining a group: a tag from before that does not mean them.
+    CREATE TABLE IF NOT EXISTS group_joins (
+      threadId TEXT,
+      userId TEXT,
+      at INTEGER NOT NULL,
+      PRIMARY KEY (threadId, userId)
+    ) WITHOUT ROWID;
+
+    -- The checks and clean-ups of stored media (./media-cleanup.js), and the exact list of files each one goes by.
+    CREATE TABLE IF NOT EXISTS media_cleanups (
+      id TEXT PRIMARY KEY,
+      createdAt INTEGER NOT NULL,
+      record TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS media_cleanup_items (
+      cleanupId TEXT,
+      n INTEGER,
+      threadId TEXT,
+      place TEXT,
+      bytes INTEGER NOT NULL,
+      outcome TEXT,
+      item TEXT NOT NULL,
+      PRIMARY KEY (cleanupId, n)
+    ) WITHOUT ROWID;
+    -- What a list comes to, without reading its files.
+    CREATE INDEX IF NOT EXISTS idx_media_cleanup_sums ON media_cleanup_items(cleanupId, place, outcome, bytes);
+
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);
     CREATE INDEX IF NOT EXISTS idx_reactions_thread ON reactions(threadId);
@@ -444,6 +472,8 @@ function openAndUpgrade(dbPath, freeFirst) {
     // sync would re-fetch exactly what was just deleted on purpose. This marks
     // the decision so automatic fetches skip it.
     addColumn("messages", "mediaPrunedAt INTEGER");
+    // Who had it cleaned, as the caller named them (./media-cleanup.js); NULL when a rule or a purge removed it.
+    addColumn("messages", "mediaCleanedBy TEXT");
     // When a media download sorted a row's file as gone: past the CDN's window by its age and not in the local zCloud
     // index. Like mediaPrunedAt it keeps the row out of the automatic queue, so a later run spends nothing on it; a
     // run that re-checks (zCloud, every age) still sees it.
@@ -504,10 +534,16 @@ function openAndUpgrade(dbPath, freeFirst) {
                WHEN 'chat.webcontent' THEN 'event'
                -- msgType 2 is a doodle: live says chat.doodle for the same message.
                WHEN 'type_2' THEN 'doodle'
+               -- Stored under Zalo's own names until the maps learned them.
+               WHEN 'chat.livelocation' THEN 'live_location'
+               WHEN 'type_32' THEN 'live_location'
+               WHEN 'chat.sync.theme' THEN 'theme'
+               WHEN 'type_29' THEN 'theme'
                ELSE type END
              WHERE type IN ('chat.undo','chat.delete','webchat','chat.photo','chat.video.msg','share.file',
                             'chat.gif','chat.sticker','chat.voice','chat.doodle','chat.ecard',
-                            'chat.recommended','chat.link','type_18','chat.webcontent','type_2')`,
+                            'chat.recommended','chat.link','type_18','chat.webcontent','type_2',
+                            'chat.livelocation','type_32','chat.sync.theme','type_29')`,
         ).run();
     } catch {
         /* a fresh database has nothing to normalize */
@@ -639,6 +675,12 @@ function openAndUpgrade(dbPath, freeFirst) {
     db.exec(
         "CREATE TABLE IF NOT EXISTS user_profile_types (userId TEXT PRIMARY KEY, type INTEGER NOT NULL, updatedAt INTEGER)",
     );
+    // An Official Account's own word on its place in the list, `oaInfo.group_msg` (./conversation-list.js).
+    addColumn("user_profile_types", "groupMsg INTEGER");
+    // When the oldest and the newest message that name them were sent. A member who joined after the oldest is not
+    // meant, and a newer one than those a name was compared for asks for the comparison again.
+    addColumn("opaque_ids", "sentAt INTEGER");
+    addColumn("opaque_ids", "lastAt INTEGER");
     // The picture's address of each user (bare id) and group (`g<id>`), as the last read that carried it gave it
     // (./pictures.js). Kept by daemons.
     db.exec("CREATE TABLE IF NOT EXISTS profile_pictures (id TEXT PRIMARY KEY, url TEXT NOT NULL, updatedAt INTEGER)");
@@ -1524,9 +1566,14 @@ export function insertMessage(msg) {
         }
     }
 
-    const beside = msg.type === "deleted" ? { record: rawObj } : besideStored(msg, rawObj);
+    const beside =
+        msg.type === "deleted"
+            ? { record: rawObj }
+            : besideStored(msg, withTagIds(rawObj, String(msg.threadId), String(msg.msgId)));
     const record = beside.record;
     msg = { ...msg, ...beside.columns };
+    if (record?.src === "sync-v2" && record.mentions?.length)
+        wantOpaqueIds(namedIdsIn(record, String(msg.threadId), Number(msg.timestamp) || undefined));
     const raw_data = record ? JSON.stringify(record) : msg.raw_data;
     if (rawObj?.undecryptable === true) noteUnreadable(msg.msgId, msg.timestamp);
 
@@ -1565,6 +1612,8 @@ function besideStored(msg, raw) {
         return { record: raw }; // an old record, or none
     }
     learnIds({ senderId: row.senderId, raw: stored }, { senderId: msg.senderId, raw });
+    // That a live location or video ended came with an update of its own, which no later copy repeats.
+    if (stored?.liveEndedAt && !raw.liveEndedAt) raw = { ...raw, liveEndedAt: stored.liveEndedAt };
     if (raw.src !== "sync-v2") return { record: raw };
     const record = underLive(stored, raw);
     return record === raw ? { record } : { record, columns: keptColumns(row, msg) };
@@ -1572,9 +1621,11 @@ function besideStored(msg, raw) {
 
 /** The columns of a stored row that a copy says nothing for: no text (or only its kind, "[photo]"), no known type. */
 function keptColumns(row, msg) {
-    const says = (text) => Boolean(text) && !/^\[\w+\]$/.test(text);
-    const wordless = !says(msg.text) && Boolean(row.text);
-    const typeless = !msg.type || /^type_/.test(msg.type) || (!says(msg.text) && !msg.has_attachment);
+    const says = (text) => Boolean(text) && !/^\[[\w.]+\]$/.test(text);
+    const wordless = !says(msg.text) && Boolean(row.text) && (says(row.text) || !msg.text);
+    const named = msg.type && !/^type_/.test(msg.type);
+    // A kind stored before today's names were known gives way to the copy's.
+    const typeless = !named || (!says(msg.text) && !msg.has_attachment && !OUTDATED_TYPES.includes(row.type));
     return {
         ...(wordless && { text: row.text }),
         ...(typeless && row.type && { type: row.type }),
@@ -1599,20 +1650,27 @@ let knownIds = { gen: -1, map: new Map() };
  * @param {string} id
  * @returns {string|null}
  */
-export function userOfOpaqueId(id) {
+export const userOfOpaqueId = (id) => knownUser(id)?.uid ?? null;
+
+/**
+ * {@link userOfOpaqueId} with whether only a name told it: such a person is shown, and nothing is decided by it.
+ *
+ * @param {string} id
+ * @returns {{uid: string, byName: number}|null}
+ */
+export function knownUser(id) {
     if (!db) return null;
     if (knownIds.gen !== dbGeneration || knownIds.map.size > 50_000) knownIds = { gen: dbGeneration, map: new Map() };
-    const known = knownIds.map.get(id);
-    if (known) return known;
-    let row;
+    let user = knownIds.map.get(id);
+    if (user) return user;
     try {
-        row = db.prepare("SELECT uid, byName FROM opaque_ids WHERE id = ?").get(id);
+        user = db.prepare("SELECT uid, byName FROM opaque_ids WHERE id = ? AND uid IS NOT NULL").get(id);
     } catch {
         return null; // a database opened to be read only, before this table was made
     }
-    // One told by a name alone may be put right later, by another thread too: it is read each time.
-    if (row?.uid && !row.byName) knownIds.map.set(id, row.uid);
-    return row?.uid || null;
+    // What only a name told may change, in another process too.
+    if (user && !user.byName) knownIds.map.set(id, user);
+    return user ?? null;
 }
 
 /**
@@ -1642,28 +1700,43 @@ export function rememberOpaqueIds(pairs, { byName = false } = {}) {
     return fresh.length;
 }
 
+/** How often Zalo is asked whose an id is before the name of its tag decides. */
+export const ASK_TIMES = 2;
+
 /**
- * Note ids to find out ({@link openOpaqueIds}); one that is known stays as it is. One noted without the conversation and
- * the name it is tagged by gets them when they come together, and is otherwise left as it is.
+ * Note ids to find out ({@link openOpaqueIds}). One made of a name (./opaque-ids.js) counts as asked for already: only
+ * the members of its group tell. One that is known stays so, unless only a name told it and this is another message than
+ * those it was compared for: then it is open again until today's members are compared.
+ * One noted without the conversation and the name it is tagged by gets them when they come together.
  *
- * @param {{id: string, threadId?: string|null, name?: string|null}[]} ids
+ * @param {{id: string, threadId?: string|null, name?: string|null, sentAt?: number|null}[]} ids
  */
 export function wantOpaqueIds(ids) {
     if (!db) throw new Error("Database not initialized");
-    const noted = db.prepare("SELECT uid, threadId, name FROM opaque_ids WHERE id = ?");
-    const fresh = ids.filter(({ id, threadId, name }) => {
-        if (!OPAQUE_ID.test(id)) return false;
-        const row = noted.get(id);
-        return !row || Boolean(!row.uid && threadId && name && !(row.threadId && row.name));
-    });
+    const settled = db.prepare(
+        `SELECT 1 FROM opaque_ids WHERE id = @id AND (@name IS NULL OR (uid IS NOT NULL AND byName = 0)
+         OR (@sentAt IS NULL AND (@threadId IS NULL OR uid IS NOT NULL OR (threadId IS NOT NULL AND name IS NOT NULL)))
+         OR (sentAt <= @sentAt AND lastAt >= @sentAt))`,
+    );
+    const fresh = ids
+        .filter(({ id }) => OPAQUE_ID.test(id))
+        .map(({ id, threadId = null, name = null, sentAt = null }) => ({ id, threadId, name, sentAt }))
+        .filter((row) => !settled.get(row));
     if (!fresh.length) return;
     const put = db.prepare(
-        `INSERT INTO opaque_ids (id, threadId, name) VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET threadId = excluded.threadId, name = excluded.name
-         WHERE uid IS NULL AND (threadId IS NULL OR name IS NULL) AND excluded.name IS NOT NULL`,
+        `INSERT INTO opaque_ids (id, asked, threadId, name, sentAt, lastAt)
+         VALUES (@id, @asked, @threadId, @name, @sentAt, @sentAt)
+         ON CONFLICT(id) DO UPDATE SET
+             asked = CASE WHEN uid IS NOT NULL OR asked > ${ASK_TIMES} THEN ${ASK_TIMES} ELSE asked END,
+             uid = NULL, byName = 0,
+             threadId = CASE WHEN lastAt >= excluded.lastAt THEN threadId ELSE excluded.threadId END,
+             name = CASE WHEN lastAt >= excluded.lastAt THEN name ELSE excluded.name END,
+             sentAt = MIN(COALESCE(sentAt, excluded.sentAt), excluded.sentAt),
+             lastAt = MAX(COALESCE(lastAt, excluded.lastAt), excluded.lastAt)
+         WHERE excluded.name IS NOT NULL AND (uid IS NULL OR (byName = 1 AND excluded.sentAt IS NOT NULL))`,
     );
     runInTransaction(() => {
-        for (const { id, threadId, name } of fresh) put.run(id, threadId ?? null, name ?? null);
+        for (const row of fresh) put.run({ ...row, asked: isNameId(row.id) ? ASK_TIMES : 0 });
     });
 }
 
@@ -1671,13 +1744,13 @@ export function wantOpaqueIds(ids) {
  * The ids to find out, those asked for least first.
  *
  * @param {{most: number, limit: number}} o - `most`: asked for fewer times than this
- * @returns {{id: string, asked: number, threadId: string|null, name: string|null}[]}
+ * @returns {{id: string, asked: number, threadId: string|null, name: string|null, sentAt: number|null}[]}
  */
 export function openOpaqueIds({ most, limit }) {
     if (!db) throw new Error("Database not initialized");
     return db
         .prepare(
-            "SELECT id, asked, threadId, name FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
+            "SELECT id, asked, threadId, name, sentAt FROM opaque_ids WHERE uid IS NULL AND asked < ? ORDER BY asked LIMIT ?",
         )
         .all(most, limit);
 }
@@ -1696,13 +1769,47 @@ export function askedInVain(ids, times = 1) {
     });
 }
 
+/**
+ * Somebody was seen joining a group. The first time counts.
+ *
+ * @param {string} threadId
+ * @param {string} userId
+ * @param {number} at - epoch ms
+ */
+export function noteGroupJoin(threadId, userId, at) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare(
+        `INSERT INTO group_joins (threadId, userId, at) VALUES (?, ?, ?)
+         ON CONFLICT(threadId, userId) DO UPDATE SET at = MIN(at, excluded.at)`,
+    ).run(String(threadId), String(userId), at);
+}
+
+/**
+ * When somebody was first seen joining a group, or null when nobody saw it.
+ *
+ * @param {string} threadId
+ * @param {string} userId
+ * @returns {number|null} epoch ms
+ */
+export function firstJoinOf(threadId, userId) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT at FROM group_joins WHERE threadId = ? AND userId = ?");
+    return row.pluck().get(String(threadId), String(userId)) ?? null;
+}
+
+// The pass before this one, which gave a tag without an id none, had `opaqueIdsNoted` and `opaqueIdsCursor`: where that
+// one stopped says nothing of this one.
+const IDS_NOTED = "tagIdsNoted";
+const IDS_CURSOR = "tagIdsCursor";
+
 /** Whether the ids of the messages stored before were all noted ({@link noteStoredOpaqueIds}). */
-export const storedOpaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === "1";
+export const storedOpaqueIdsNoted = () => getSyncState(IDS_NOTED) === "1";
 
 /**
  * Note the ids of the messages stored before this table was there, a step at a time, in the index builder's thread
  * (./search-index-worker.js): of those that tag somebody, which their index names without reading the others. The
- * author of a quote elsewhere is noted when it is read.
+ * author of a quote elsewhere is noted when it is read. A tag stored without an id gets one here. A database an earlier
+ * version did is gone through once more for those, from the start.
  *
  * @param {{rows?: number}} [o] - messages read in one step
  * @returns {boolean} whether more is to do
@@ -1710,49 +1817,139 @@ export const storedOpaqueIdsNoted = () => getSyncState("opaqueIdsNoted") === "1"
 export function noteStoredOpaqueIds({ rows = 200 } = {}) {
     if (!db) throw new Error("Database not initialized");
     if (storedOpaqueIdsNoted()) return false;
-    const [thread, after] = JSON.parse(getSyncState("opaqueIdsCursor") ?? "[null,0]");
+    const [thread, after] = JSON.parse(getSyncState(IDS_CURSOR) ?? "[null,0]");
     const page = thread
         ? db
               .prepare(
-                  `SELECT ${COUNTED_ID_EXPR} AS n, raw_data FROM messages
+                  `SELECT ${COUNTED_ID_EXPR} AS n, msgId, timestamp, raw_data FROM messages
                    WHERE threadId = ? AND ${COUNTED_ID_EXPR} > ? AND ${HAS_MENTIONS_EXPR} ORDER BY n LIMIT ?`,
               )
               .safeIntegers()
               .all(thread, BigInt(after), rows)
         : [];
     const found = [];
-    for (const { raw_data } of page) {
+    const changed = [];
+    for (const { msgId, timestamp, raw_data } of page) {
         let raw;
         try {
             raw = JSON.parse(raw_data);
         } catch {
             continue;
         }
-        const words = typeof raw.content === "string" ? raw.content : raw.attachments?.[0]?.title;
-        const names = new Map();
-        for (const m of raw.mentions ?? []) {
-            const tag = typeof words === "string" ? words.slice(Number(m?.pos), Number(m?.pos) + Number(m?.len)) : "";
-            if (tag.startsWith("@") && tag.length > 1) names.set(m.uid, tag.slice(1));
-        }
-        for (const id of opaqueIdsIn(raw)) found.push({ id, threadId: thread, name: names.get(id) });
+        const full = withTagIds(raw, thread, String(msgId));
+        if (full !== raw) changed.push([JSON.stringify(full), msgId, raw_data]);
+        found.push(...namedIdsIn(full, thread, Number(timestamp) || undefined));
     }
+    // Only the record that was read is replaced: another connection may have stored the message again meanwhile.
+    const put = db.prepare("UPDATE messages SET raw_data = ? WHERE msgId = ? AND raw_data = ?");
     runInTransaction(() => {
+        for (const row of changed) put.run(...row);
         wantOpaqueIds(found);
         if (page.length === rows) {
-            setSyncState("opaqueIdsCursor", JSON.stringify([thread, String(page.at(-1).n)]));
+            setSyncState(IDS_CURSOR, JSON.stringify([thread, String(page.at(-1).n)]));
             return;
         }
         const next = db
             .prepare(`SELECT MIN(threadId) FROM messages WHERE threadId > ? AND ${HAS_MENTIONS_EXPR}`)
             .pluck()
             .get(thread ?? "");
-        if (next) setSyncState("opaqueIdsCursor", JSON.stringify([next, "0"]));
+        if (next) setSyncState(IDS_CURSOR, JSON.stringify([next, "0"]));
         else {
-            setSyncState("opaqueIdsNoted", "1");
+            setSyncState(IDS_NOTED, "1");
+            clearSyncState(IDS_CURSOR);
             clearSyncState("opaqueIdsCursor");
         }
     });
     return !storedOpaqueIdsNoted();
+}
+
+/**
+ * Note on a stored live location or live video that it ended before its time (`liveEndedAt` in its record).
+ *
+ * @param {{type: string, msgId: string|null, cliMsgId: string|null}} end - src/zalo/transfer-sync/message-types.js
+ *   `liveEndOf`
+ * @param {string|null} threadId
+ * @param {number} at - epoch ms
+ * @returns {{msgId: string, threadId: string}|null} the message, when this changed it
+ */
+export function markLiveEnded({ type, msgId, cliMsgId }, threadId, at) {
+    if (!db) throw new Error("Database not initialized");
+    const row = (msgId && getMessageById(msgId)) || (cliMsgId && findMessageByClientId(cliMsgId, threadId)) || null;
+    if (row?.type !== type || (threadId && String(row.threadId) !== String(threadId))) return null;
+    const { changes } = db
+        .prepare(
+            `UPDATE messages SET raw_data = json_set(raw_data, '$.liveEndedAt', CAST(? AS INTEGER))
+             WHERE msgId = ? AND json_valid(raw_data) AND json_extract(raw_data, '$.liveEndedAt') IS NULL`,
+        )
+        .run(Number(at) || Date.now(), row.msgId);
+    return changes ? { msgId: String(row.msgId), threadId: String(row.threadId) } : null;
+}
+
+const KINDS_REPAIRED = "messageKindsRepaired";
+const KINDS_CURSOR = "messageKindsAt";
+
+/** Whether the rows of {@link OUTDATED_TYPES} were stored again under today's kinds. */
+export const messageKindsRepaired = () => Boolean(db) && getSyncState(KINDS_REPAIRED) === "1";
+
+/**
+ * Give the messages stored under a kind this version names otherwise ({@link OUTDATED_TYPES}) the right one, a step at a
+ * time, in the index builder's thread (./search-index-worker.js), and once: one kind after the other, in the order the
+ * type index has them, so no step reads more than its own messages; each step is one short transaction, and what was cut
+ * short goes on after the last message done. A stored update of a live location or live video ends that one and goes, for
+ * it is no message; any other update stays as it is.
+ *
+ * @param {{rows?: number}} [o] - messages of one step
+ * @returns {boolean} whether more is to do
+ */
+export function repairMessageKinds({ rows = 100 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (messageKindsRepaired()) return false;
+    const [kind, after] = JSON.parse(getSyncState(KINDS_CURSOR) ?? "[0,0]");
+    const page = db
+        .prepare("SELECT rowid AS at, msgId FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(OUTDATED_TYPES[kind] ?? null, after, rows);
+    const ids = page.map((r) => r.msgId);
+    // The page cache first: the reading is not done under the write lock.
+    const read = db.prepare("SELECT msgId, threadId, timestamp, type, text, raw_data FROM messages WHERE msgId = ?");
+    for (const id of ids) read.get(id);
+    const write = db.prepare(
+        `UPDATE messages SET type = @type, text = @text, text_norm = @norm, raw_data = @raw,
+         has_attachment = CASE WHEN @type = 'deleted' THEN 0 ELSE MAX(COALESCE(has_attachment, 0), @media) END
+         WHERE msgId = @msgId`,
+    );
+    db.transaction(() => {
+        for (const id of ids) {
+            const row = read.get(id);
+            if (!row || !OUTDATED_TYPES.includes(row.type)) continue;
+            let raw = null;
+            try {
+                raw = JSON.parse(row.raw_data);
+            } catch {
+                // an old record, or none
+            }
+            const now = classifyStored(row.type, raw && typeof raw === "object" ? raw : null, row.text);
+            if (now.type === row.type) {
+                const act = raw?.content && typeof raw.content === "object" ? raw.content : raw?.attachments?.[0];
+                const end = liveEndOf({ msgType: "chat.msg.update", content: act });
+                if (!end) continue;
+                markLiveEnded(end, row.threadId, row.timestamp);
+                db.prepare("DELETE FROM messages WHERE msgId = ?").run(id);
+                continue;
+            }
+            write.run({
+                ...{ msgId: id, type: now.type, text: now.text, norm: foldedText(now.text) },
+                raw: now.raw ? JSON.stringify(now.raw) : row.raw_data,
+                media: now.hasAttachment ? 1 : 0,
+            });
+        }
+        if (page.length === rows) setSyncState(KINDS_CURSOR, JSON.stringify([kind, page.at(-1).at]));
+        else if (kind + 1 < OUTDATED_TYPES.length) setSyncState(KINDS_CURSOR, JSON.stringify([kind + 1, 0]));
+        else {
+            setSyncState(KINDS_REPAIRED, "1");
+            clearSyncState(KINDS_CURSOR);
+        }
+    }).immediate();
+    return !messageKindsRepaired();
 }
 
 /** Remember that a message was stored without its text. */
@@ -3157,10 +3354,10 @@ export function getDownloadedMediaBefore(before, threadId = null) {
  */
 export const STORED_MEDIA_SQL = Object.freeze({
     oldestFirst:
-        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
+        "SELECT rowid AS r, msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
         "AND timestamp < ? AND (timestamp > ? OR rowid > ?) ORDER BY timestamp ASC, rowid ASC LIMIT ?",
     newestFirst:
-        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
+        "SELECT rowid AS r, msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
         "AND timestamp <= ? AND (timestamp < ? OR rowid < ?) ORDER BY timestamp DESC, rowid DESC LIMIT ?",
 });
 
@@ -3203,12 +3400,16 @@ export function undatedMediaPaths() {
 /**
  * The messages that have a file and no date.
  *
- * @returns {Array<{msgId: string, timestamp: number|null, localPath: string}>}
+ * @returns {Array<{msgId: string, threadId: string, type: string, timestamp: number|null, localPath: string}>}
  */
 export function undatedMedia() {
     if (!db) throw new Error("Database not initialized");
     const read = (where) =>
-        db.prepare(`SELECT msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+        db
+            .prepare(
+                `SELECT msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`,
+            )
+            .all();
     return [...read("timestamp IS NULL"), ...read("timestamp <= 0")];
 }
 
@@ -3290,6 +3491,110 @@ export function clearMediaPointer({ msgId, localPath, before, prunedAt }) {
             )
             .run(prunedAt, String(msgId), localPath, before).changes > 0
     );
+}
+
+/**
+ * {@link clearMediaPointer} for a clean-up a person asked for: the row must be the one that was checked, date and all.
+ *
+ * @param {{msgId: string, localPath: string, timestamp: number|null, at: number, by: string}} o
+ * @returns {boolean} false when the row changed or is gone; nothing was written then
+ */
+export function clearCleanedPointer({ msgId, localPath, timestamp, at, by }) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "UPDATE messages SET localPath = NULL, mediaPrunedAt = ?, mediaCleanedBy = ? " +
+                    "WHERE msgId = ? AND localPath = ? AND timestamp IS ?",
+            )
+            .run(at, by, String(msgId), localPath, timestamp).changes > 0
+    );
+}
+
+/** One media clean-up's record, or null. */
+export function getMediaCleanup(id) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT record FROM media_cleanups WHERE id = ?").get(String(id));
+    return row ? JSON.parse(row.record) : null;
+}
+
+/** Store a media clean-up's record (`id` and `createdAt` with it). */
+export function putMediaCleanup(record) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("INSERT OR REPLACE INTO media_cleanups (id, createdAt, record) VALUES (?, ?, ?)").run(
+        record.id,
+        record.createdAt,
+        JSON.stringify(record),
+    );
+}
+
+/** The records of the media clean-ups, newest first, without `byConversation` (it can be long: read one for it). */
+export function listMediaCleanups() {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT json_remove(record, '$.byConversation') AS record FROM media_cleanups ORDER BY createdAt DESC, id",
+        )
+        .all()
+        .map((r) => JSON.parse(r.record));
+}
+
+export function dropMediaCleanup(id) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM media_cleanups WHERE id = ?").run(String(id));
+}
+
+/**
+ * Add files to a clean-up's list.
+ *
+ * @param {string} id
+ * @param {Array<{n: number, threadId: string, place: string, bytes: number, item: object}>} items
+ */
+export function addCleanupItems(id, items) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare(
+        "INSERT INTO media_cleanup_items (cleanupId, n, threadId, place, bytes, item) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    db.transaction(() => {
+        for (const i of items) put.run(String(id), i.n, i.threadId, i.place, i.bytes, JSON.stringify(i.item));
+    })();
+}
+
+/** A page of a clean-up's list, in its order: `{n, threadId, place, bytes, outcome, item}`. */
+export function cleanupItems(id, { after = 0, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT * FROM media_cleanup_items WHERE cleanupId = ? AND n > ? ORDER BY n LIMIT ?")
+        .all(String(id), after, limit)
+        .map((r) => ({ ...r, item: JSON.parse(r.item) }));
+}
+
+/** What became of one file of the list; null: to be tried again. */
+export function settleCleanupItem(id, n, outcome) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("UPDATE media_cleanup_items SET outcome = ? WHERE cleanupId = ? AND n = ?").run(outcome, String(id), n);
+}
+
+/** Items and bytes of a clean-up's list by place and outcome. */
+export function cleanupItemSums(id) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT place, outcome, COUNT(*) AS items, SUM(bytes) AS bytes FROM media_cleanup_items " +
+                "WHERE cleanupId = ? GROUP BY place, outcome",
+        )
+        .all(String(id));
+}
+
+/** Delete at most `limit` entries of a clean-up's list; how many went. */
+export function dropCleanupItems(id, limit) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "DELETE FROM media_cleanup_items WHERE cleanupId = ? AND n IN " +
+                "(SELECT n FROM media_cleanup_items WHERE cleanupId = ? ORDER BY n LIMIT ?)",
+        )
+        .run(String(id), String(id), limit).changes;
 }
 
 /**
@@ -3920,7 +4225,9 @@ export function clearMessageLocalPath(msgId, prunedAt = null, localPath = null) 
 export function setMessageLocalPath(msgId, localPath) {
     if (!db) throw new Error("Database not initialized");
     return db
-        .prepare("UPDATE messages SET localPath = ?, mediaPrunedAt = NULL, mediaGoneAt = NULL WHERE msgId = ?")
+        .prepare(
+            "UPDATE messages SET localPath = ?, mediaPrunedAt = NULL, mediaCleanedBy = NULL, mediaGoneAt = NULL WHERE msgId = ?",
+        )
         .run(localPath, String(msgId));
 }
 
@@ -5035,6 +5342,31 @@ export function getUserProfileTypes() {
     if (!db) throw new Error("Database not initialized");
     const rows = db.prepare("SELECT userId, type FROM user_profile_types").all();
     return new Map(rows.map((r) => [String(r.userId), Number(r.type)]));
+}
+
+/**
+ * Write the `group_msg` Official Accounts' profiles gave, beside their type.
+ *
+ * @param {Map<string, number>} changes
+ */
+export function writeOfficialGroupMsg(changes) {
+    if (!db) throw new Error("Database not initialized");
+    if (!changes?.size) return;
+    const put = db.prepare("UPDATE user_profile_types SET groupMsg = ? WHERE userId = ?");
+    db.transaction(() => {
+        for (const [id, value] of changes) put.run(value, String(id));
+    })();
+}
+
+/**
+ * The `group_msg` of the Official Accounts whose profile gave one.
+ *
+ * @returns {Map<string, number>}
+ */
+export function getOfficialGroupMsg() {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db.prepare("SELECT userId, groupMsg FROM user_profile_types WHERE groupMsg IS NOT NULL").all();
+    return new Map(rows.map((r) => [String(r.userId), Number(r.groupMsg)]));
 }
 
 /**

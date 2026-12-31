@@ -10,21 +10,26 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { noteGroupPictures, noteProfiles } from "../../src/core/contact-names.js";
-import { initDb, upsertThread } from "../../src/core/db.js";
+import { initDb, insertMessage, upsertThread } from "../../src/core/db.js";
 import {
     groupSize,
     isCommunity,
     noteMemberEvent,
     pickPictureMembers,
     pictureMembersOf,
+    sendFrozen,
     sendLocked,
+    FROZEN_READ_MS,
+    takeFrozenRead,
 } from "../../src/core/group-picture.js";
+import { groupInfoFrom } from "../../src/core/group-admin.js";
 import { groupFace } from "../../src/core/mutual-groups.js";
 import {
     FACES_JOIN_MS,
     UNANSWERED_REST_MS,
     askGroupFaces,
     onFacesLearned,
+    readGroupAgain,
     resetGroupFaces,
 } from "../../src/core/member-lookup.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
@@ -80,6 +85,133 @@ describe("a group where only its admins write", () => {
     });
 });
 
+describe("a group where nobody may write for a time", () => {
+    it("is one by any reason in its status, for the owner too, until a read says otherwise", () => {
+        for (const status of [1, 2, 3]) {
+            read(["1", OWN, "3"], { status });
+            assert.equal(sendFrozen("7"), true, String(status));
+        }
+        for (const id of ["3", OWN]) assert.equal(groupFace("7", id).sendFrozen, true);
+        assert.equal(groupInfoFrom({ gridInfoMap: { 7: { status: 1 } } }, "7").sendFrozen, true);
+        for (const status of [0, undefined, null, -1, 1.5, "x", true]) {
+            read(["1", OWN, "3"], { status });
+            assert.equal(sendFrozen("7"), false, String(status));
+            assert.equal("sendFrozen" in groupFace("7", OWN), false);
+            assert.equal("sendFrozen" in groupInfoFrom({ gridInfoMap: { 7: { status } } }, "7"), false);
+        }
+        assert.equal(sendFrozen("8"), false, "a group never read");
+    });
+
+    it("follows the live event, and asks for a read when that does not say", () => {
+        read(["1", OWN, "3"], { status: 0 });
+        assert.equal(event("update_status", { status: 2 }), false);
+        assert.equal(sendFrozen("7"), true);
+        for (const data of [undefined, {}, { status: null }, { status: "x" }, { status: -1 }, { status: 0.5 }]) {
+            assert.equal(event("update_status", data), true, JSON.stringify(data));
+            assert.equal(sendFrozen("7"), true, "what was known stays until then");
+        }
+        assert.equal(event("update_status", { status: 0 }), false);
+        assert.equal(sendFrozen("7"), false);
+        assert.equal(event("join", { updateMembers: people("8") }), false);
+    });
+
+    it("is due to be read again an hour after the last word of it, once; any other group never", () => {
+        read(["1", OWN, "3"], { status: 1 });
+        const now = Date.now();
+        assert.equal(takeFrozenRead("7", now + FROZEN_READ_MS - 60_000), false);
+        const later = now + FROZEN_READ_MS + 60_000;
+        assert.equal(takeFrozenRead("7", later), true);
+        assert.equal(takeFrozenRead("7", later + FROZEN_READ_MS - 1), false, "also when that read failed");
+        assert.equal(takeFrozenRead("7", later + FROZEN_READ_MS), true);
+        read(["1", OWN, "3"], { status: 0 });
+        assert.equal(takeFrozenRead("7", later * 2), false);
+        assert.equal(takeFrozenRead("8", later * 2), false, "a group never read");
+    });
+
+    it("ends by a read that does not list the members", () => {
+        read(["1", OWN, "3"], { status: 1 });
+        read([], { status: 0 });
+        assert.deepEqual([sendFrozen("7"), groupSize("7")], [false, 3]);
+    });
+
+    it("opening it reads it again beside the answer; an older page, and one read lately, do not", async (t) => {
+        upsertThread({ threadId: "7", type: "group", name: "G", lastUpdate: 10 });
+        insertMessage({
+            msgId: "71",
+            threadId: "7",
+            senderId: "1",
+            senderName: "",
+            text: "hi",
+            timestamp: 1_000,
+            type: "text",
+            raw_data: {},
+        });
+        const asked = [];
+        const api = {
+            getOwnId: () => OWN,
+            getContext: () => ({}),
+            listener: {},
+            getGroupInfo: async (ids) => {
+                asked.push(ids);
+                return { gridInfoMap: { 7: { memVerList: ["1_0", "3_0"], totalMember: 2, status: 0 } } };
+            },
+        };
+        const map = new Map();
+        registerTools(
+            { registerTool: (name, meta, handler) => map.set(name, { meta, handler }) },
+            api,
+            { readSince: () => ({ messages: [], cursor: 0, hasMore: false }), getStats: () => [] },
+            { isWatched: () => true },
+            {},
+            { ready: true, get: () => null, search: () => [] },
+        );
+        const { meta, handler } = map.get("zalo_get_history");
+        const open = async (args = {}) => {
+            const res = await handler(
+                meta.inputSchema.parse({ threadId: "7", threadType: "group", limit: 1, ...args }),
+                {},
+            );
+            assert.notEqual(res.isError, true, res.content[0].text);
+            await new Promise((r) => setImmediate(r));
+        };
+        read(["1", OWN, "3"], { status: 1 });
+        await open();
+        assert.deepEqual(asked, [], "it was read just now");
+        const later = Date.now() + FROZEN_READ_MS + 1;
+        t.mock.method(Date, "now", () => later);
+        await open({ before: 5_000 });
+        assert.deepEqual(asked, []);
+        await open();
+        assert.deepEqual([asked, sendFrozen("7")], [[["7"]], false]);
+        await open();
+        assert.equal(asked.length, 1);
+    });
+
+    it("read again, it is known, whoever shows it is told, and a failure is only logged", async () => {
+        read(["1", OWN, "3"], { status: 1 });
+        const asked = [];
+        let release;
+        const api = {
+            getGroupInfo: async (ids) => {
+                asked.push(ids);
+                await new Promise((r) => (release = r));
+                return { gridInfoMap: { 7: { memVerList: ["1_0", "3_0"], totalMember: 2, status: 0 } } };
+            },
+        };
+        const told = [];
+        onFacesLearned(() => told.push(1));
+        const first = readGroupAgain(api, "7", { ownId: null });
+        assert.equal(await readGroupAgain(api, "7", { ownId: null }), false, "one at a time");
+        release();
+        assert.equal(await first, true);
+        assert.deepEqual([asked, told.length, sendFrozen("7")], [[["7"]], 1, false]);
+        const lines = [];
+        const down = { getGroupInfo: async () => Promise.reject(new Error("down")) };
+        assert.equal(await readGroupAgain(down, "7", { ownId: null, log: (l) => lines.push(l) }), false);
+        assert.deepEqual([lines.length, told.length], [1, 1]);
+    });
+});
+
 describe("a community, and a group found by a member's name", () => {
     it("is one by its type, or by an event when it becomes one", () => {
         read(["1", "3"]);
@@ -89,6 +221,25 @@ describe("a community, and a group found by a member's name", () => {
         read(["1", "3"], { type: 2 });
         assert.equal(isCommunity("7"), true);
         assert.equal(isCommunity("8"), false);
+    });
+
+    it("a group of type 0 is one above 100 members, and follows who comes and goes; no other type is", () => {
+        const sized = (type, totalMember) => read(["1", "3"], { type, totalMember });
+        const both = (type, totalMember) => {
+            sized(type, totalMember);
+            const info = groupInfoFrom({ gridInfoMap: { 7: { type, totalMember } } }, "7");
+            assert.equal(info.community === true, isCommunity("7"), "the list and the details agree");
+            return isCommunity("7");
+        };
+        assert.deepEqual(
+            [both(0, 100), both(0, 101), both(1, 500), both(undefined, 500), both(2, 3)],
+            [false, true, false, false, true],
+        );
+        sized(0, 100);
+        event("join", { updateMembers: people("8"), totalMembers: 101 });
+        assert.equal(isCommunity("7"), true);
+        event("leave", { updateMembers: people("8"), totalMembers: 100 });
+        assert.equal(isCommunity("7"), false);
     });
 
     it("names the member that matched; a group whose own name matches is left to the search by name", () => {

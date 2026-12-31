@@ -73,6 +73,8 @@ import { cloudBlobRequest } from "./zcloud-e2ee.js";
 const AUTH_DOMAIN = "https://wpa.chat.zalo.me";
 /** The fallback when the service map lacks `zcloud`. */
 const ZCLOUD_DOMAIN = "https://zcld.chat.zalo.me";
+/** The same for `zfamily`, the family plan's own service. */
+const FAMILY_DOMAIN = "https://zfml.chat.zalo.me";
 
 const PATH = {
     viewerKey: "/api/getCloudViewerKey",
@@ -82,6 +84,7 @@ const PATH = {
     usage: "/cloudmedia/info/pc/v2/usage",
     myCloudUsage: "/cloudmedia/info/pc/v1/usage-mycloud",
     familyUsage: "/cloudmedia/info/pc/v1/family-usage",
+    familyProfile: "/zfamily/pc/family-profile/v1/family",
     settings: "/cloudmedia/info/pc/v1/cloud-settings",
     subscription: "/zalocloud/cloudinfopcweb/v1/info",
 };
@@ -140,12 +143,14 @@ export class ZCloudError extends Error {
     }
 }
 
-/** The zCloud media domains, in the service map's order, with the fallback when it names none. */
-function cloudDomains(api) {
-    const v = api?.zpwServiceMap?.zcloud;
+/** A service's domains, in the service map's order, with the fallback when it names none. */
+function serviceDomains(v, fallback) {
     const urls = (Array.isArray(v) ? v : [v]).filter(Boolean).map((u) => String(u).replace(/\/+$/, ""));
-    return urls.length ? urls : [ZCLOUD_DOMAIN];
+    return urls.length ? urls : [fallback];
 }
+
+/** The zCloud media domains. */
+const cloudDomains = (api) => serviceDomains(api?.zpwServiceMap?.zcloud, ZCLOUD_DOMAIN);
 
 /** Run `fn(ctx, utils)` with the session's bound request helpers (src/zalo/kernel/bound.js). */
 async function withSession(api, fn) {
@@ -295,12 +300,41 @@ async function decodeZCloudReply(resp, enk) {
     }
 }
 
+/**
+ * The account's own zCloud: its domains, the header its viewer key travels in, the key to use now, how to drop a key the
+ * server refused, and how to get a new one.
+ */
+const CLOUD_SERVICE = {
+    domains: cloudDomains,
+    header: "cloud-viewer-key",
+    resolve: resolveCloudKey,
+    forget(api) {
+        keyCache.delete(api.getContext());
+        loginKeyRefused.add(api.getContext());
+    },
+    fetch: (api) => getCloudViewerKey(api),
+};
+
+/** The family plan's service: a host, a header and a key pair of its own. */
+const FAMILY_SERVICE = {
+    domains: (api) => serviceDomains(api?.zpwServiceMap?.zfamily, FAMILY_DOMAIN),
+    header: "zfamily-viewer-key",
+    async resolve(api) {
+        const cached = familyKeyCache.get(api.getContext());
+        return cached ? { key: cached, fetched: false } : { key: await getFamilyViewerKey(api), fetched: true };
+    },
+    forget(api) {
+        familyKeyCache.delete(api.getContext());
+    },
+    fetch: (api) => getFamilyViewerKey(api),
+};
+
 /** One GET to zCloud with a given key pair, exactly as the server expects it. */
-function sendZCloud(api, path, params, key, base) {
+function sendZCloud(api, path, params, key, base, header = CLOUD_SERVICE.header) {
     return withSession(api, async (_ctx, utils) => {
         let url = utils.makeURL(`${base}${path}`);
         if (params) url += `&params=${encodeZCloudParams(params, key.enk)}`;
-        const resp = await utils.request(url, { method: "GET", headers: { "cloud-viewer-key": key.viewerKey } });
+        const resp = await utils.request(url, { method: "GET", headers: { [header]: key.viewerKey } });
         return decodeZCloudReply(resp, key.enk);
     });
 }
@@ -320,23 +354,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * @param {object} api
  * @param {string} path
  * @param {object|null} [params] - encrypted into `params` with enk; omitted when null
+ * @param {typeof CLOUD_SERVICE} [service] - the account's own zCloud, or {@link FAMILY_SERVICE}
  * @returns {Promise<any>} the decrypted payload
  */
-async function zcloudGet(api, path, params = null) {
-    const ctx = api.getContext();
-    let { key, fetched } = await resolveCloudKey(api);
-    const bases = cloudDomains(api);
+async function zcloudGet(api, path, params = null, service = CLOUD_SERVICE) {
+    let { key, fetched } = await service.resolve(api);
+    const bases = service.domains(api);
     let base = 0;
     for (let retry = 0; ; retry++) {
         try {
-            return await sendZCloud(api, path, params, key, bases[base % bases.length]);
+            return await sendZCloud(api, path, params, key, bases[base % bases.length], service.header);
         } catch (e) {
             if (e instanceof ZCloudError && !e.http && VIEWER_KEY_ERRORS.has(e.code)) {
-                keyCache.delete(ctx);
-                loginKeyRefused.add(ctx);
+                service.forget(api);
                 if (fetched) throw e;
                 try {
-                    key = await getCloudViewerKey(api);
+                    key = await service.fetch(api);
                 } catch (refreshErr) {
                     throw new ZCloudError(
                         `${e.message}; refreshing the viewer key failed: ${refreshErr.message}`,
@@ -595,6 +628,60 @@ export async function getFamilyUsage(api) {
 }
 
 /**
+ * The family plan (`zfamily`): `manager_uid` and `members` (`uid`, `status`, `profile`), a read. Zalo asks for it only
+ * on a paid plan or in its grace period.
+ *
+ * @param {object} api
+ * @returns {Promise<object|null>}
+ */
+export async function getFamilyProfile(api) {
+    return zcloudGet(api, PATH.familyProfile, null, FAMILY_SERVICE);
+}
+
+/**
+ * The people a zCloud plan is shared with, and the space each one uses.
+ *
+ * The space of the others comes from `family-usage`; the account's own from its ordinary usage. A person who has not
+ * accepted yet uses nothing of it.
+ *
+ * @param {object|null} profile - getFamilyProfile() reply
+ * @param {object[]|null} familyUsage - getFamilyUsage() reply: `[{uid, usage}]`
+ * @param {object} [own]
+ * @param {string|null} [own.ownId]
+ * @param {number|null} [own.usedBytes] - what the account itself uses
+ * @param {number|null} [own.totalBytes] - the plan's size
+ * @returns {{owner: string|null, members: Array<{userId: string, name: string|null, avatar: string|null,
+ *   usedBytes: number|null, accepted: boolean}>, totalBytes: number|null, usedBytes: number|null}|null} null when the plan
+ *   is shared with nobody; a space that is not known is null
+ */
+export function summarizeFamily(profile, familyUsage, { ownId = null, usedBytes = null, totalBytes = null } = {}) {
+    const text = (v) => (typeof v === "string" && v ? v : null);
+    const people = (Array.isArray(profile?.members) ? profile.members : []).filter((m) => m?.uid);
+    if (people.length < 2) return null;
+    const read = Array.isArray(familyUsage);
+    const used = new Map((read ? familyUsage : []).filter((u) => u?.uid).map((u) => [String(u.uid), u.usage]));
+    const members = people.map((m) => {
+        const userId = String(m.uid);
+        const accepted = m.status === "ACCEPTED";
+        const own = ownId !== null && userId === String(ownId) ? finiteOrNull(usedBytes) : null;
+        const theirs = !accepted ? 0 : read ? (finiteOrNull(used.get(userId)) ?? 0) : null;
+        return {
+            userId,
+            name: text(m.profile?.username),
+            avatar: text(m.profile?.avatar),
+            usedBytes: own ?? theirs,
+            accepted,
+        };
+    });
+    return {
+        owner: profile.manager_uid ? String(profile.manager_uid) : null,
+        members,
+        totalBytes,
+        usedBytes: members.some((m) => m.usedBytes === null) ? null : members.reduce((n, m) => n + m.usedBytes, 0),
+    };
+}
+
+/**
  * The zCloud subscription (`cloudinfopcweb`, command 12754): package, billing gateway, status and expiry, and the
  * migration state. Zalo asks for it only on a paid plan; a free account gets an empty or refused answer.
  *
@@ -621,9 +708,9 @@ const finiteOrNull = (v) =>
 /**
  * Reduce the usage and settings replies to what the CLI reports.
  *
- * The two `...PerFileLimitRaw` values are the settings' numbers as sent: Zalo does not read them, so their
- * unit is not defined anywhere (live: 100 on a free account, probably megabytes; 2147483640 on a paid one, a
- * "no practical limit" number). They are not bytes.
+ * The two `...PerFileLimitRaw` values are the settings' numbers as sent, in megabytes (live: 100 on a free account;
+ * 2147483640 on a paid one, a "no practical limit" number). `perFileLimitBytes` is the first one in bytes, 0 for no
+ * limit; Zalo holds only files and videos to it, never photos, drawings, GIFs or voice messages.
  *
  * Over-quota is `usage > quota`, the client's own rule. `opt_in` is read as a
  * bit set over the client's service enum (media 1, mycloud 2, backup 4).
@@ -632,7 +719,7 @@ const finiteOrNull = (v) =>
  * @param {object} [settings] - getCloudSettings() reply
  * @returns {{plan: string|null, planCode: number|null, quotaBytes: number|null, usageBytes: number|null,
  *   freeBytes: number|null, overQuota: boolean|null, serviceUsage: object|null, perFileLimitRaw: number|null,
- *   myCloudPerFileLimitRaw: number|null, optIn: {media: boolean, mycloud: boolean, backup: boolean}|null}}
+ *   perFileLimitBytes: number|null, myCloudPerFileLimitRaw: number|null, optIn: {media: boolean, mycloud: boolean, backup: boolean}|null}}
  */
 export function summarizeCloudQuota(usage = {}, settings = {}) {
     const quota = finiteOrNull(usage?.quota);
@@ -640,6 +727,7 @@ export function summarizeCloudQuota(usage = {}, settings = {}) {
     const planCode = finiteOrNull(usage?.plan);
     const optIn = finiteOrNull(settings?.opt_in);
     const both = quota !== null && used !== null;
+    const perFile = finiteOrNull(settings?.cloud_media_file_size_limit);
     return {
         plan: planCode === null ? null : (PLAN[planCode] ?? `unknown(${planCode})`),
         planCode,
@@ -648,7 +736,8 @@ export function summarizeCloudQuota(usage = {}, settings = {}) {
         freeBytes: both ? Math.max(0, quota - used) : null,
         overQuota: both ? used > quota : null,
         serviceUsage: usage?.service_usage ?? null,
-        perFileLimitRaw: finiteOrNull(settings?.cloud_media_file_size_limit),
+        perFileLimitRaw: perFile,
+        perFileLimitBytes: perFile === null ? null : Math.max(0, perFile) * 1024 * 1024,
         myCloudPerFileLimitRaw: finiteOrNull(settings?.my_cloud_file_size_limit),
         optIn: optIn === null ? null : { media: !!(optIn & 1), mycloud: !!(optIn & 2), backup: !!(optIn & 4) },
     };

@@ -9,7 +9,7 @@ Automate Zalo messaging, groups, contacts, payments, and real-time events via `z
 Handles: login/logout, messaging (text/image/file/sticker/voice/video/link), reactions, mentions, recall, message history, friends, groups, conversations, profile, polls, reminders, auto-reply, quick messages, labels, catalogs, listen (WebSocket), webhooks, local SQLite cache + mobile sync, bank cards, VietQR, multi-account with proxy, **Official Account (OA) API v3.0** (OAuth login, OA messaging, followers, tags, articles, store, webhook listener), **MCP Server** (Model Context Protocol for Claude Code and MCP clients).
 Does NOT handle: Zalo Mini App, Zalo Ads, ZNS templates, non-Zalo platforms.
 
-Surface: **360 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
+Surface: **362 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
 
 ## Prerequisites
 
@@ -84,7 +84,7 @@ zalo-agent msg pin-top <msgId> [threadId]               # Make a pinned message 
 zalo-agent msg history <ID>                             # Every cached message (-n N: the N most recent)
 zalo-agent msg search duoc --last 3m --type text         # Search the local cache: no login, accents ignored (--exact to require them)
 zalo-agent msg search --type media -t <ID> -n 50           # A conversation's photos and videos, newest first (files, links)
-zalo-agent msg media <msgId> --out photo.jpg             # Cached media, decrypted (default: a private copy for 10 min; --deliver link via the daemon)
+zalo-agent msg media <msgId> --out photo.jpg             # Cached media, decrypted (default: a private copy for 10 min; --deliver link via the daemon; --hd: the HD copy, with `media.photos: both`)
 zalo-agent msg history <ID> -t 1 --no-cache             # Group: page Zalo's store back until done; caches only what it lacked
 zalo-agent msg history <ID> --scan                      # DM: also scan the socket's old messages (off by default: no 1-1 server history)
 ```
@@ -196,6 +196,10 @@ zalo-agent db usage                                   # Storage on this machine,
 zalo-agent db purge --dry-run | --yes                 # Quota/retention purge now (delete-only; through the daemon when one runs)
 zalo-agent db usage --media-days                      # Also the stored photos and files of the messages of each day
 zalo-agent db purge-media --before 2026-01-01 --max-bytes 500000000 --dry-run | --yes  # The oldest photos and files alone; every message stays (--operation-id <id>: safe to repeat)
+zalo-agent db media-use --measure                         # Stored media by conversation, kind and age
+zalo-agent db media-cleanup check --all --kind video --older-than 90   # What deleting them frees, and what would be lost; deletes nothing
+zalo-agent db media-cleanup start <id> --what again --by An --yes      # Delete that list (again: only what Zalo or zCloud still has; all)
+zalo-agent db media-cleanup zip <id> --what lost --yes                 # Pack it first, kept for 24 hours
 
 # Runtime policy: what a running daemon takes without a restart (confirm mode, links, webhooks, quotas, retention).
 zalo-agent policy get [key] [--tenant <id>] [--effective]   # The account's (or a tenant's) policy and its rev
@@ -319,7 +323,7 @@ To run **multiple Zalo accounts live at once**, launch one MCP server per accoun
 | `zalo_search_threads` | Fuzzy, Vietnamese-accent-insensitive thread lookup by name | `query`, `type`, `limit?` (omit for every match) |
 | `zalo_mark_read` | Mark buffered messages up to a cursor read for one consumer — **global, not per-thread**; deletes nothing, so bots sharing a server keep their own cursors | `cursor`, `consumer` |
 | `zalo_get_history` | Older messages from local cache (`zalo.db`) first, falling back to Zalo server; or one period from the cache, oldest first; or the messages around an old one (`around`), and on from there in both directions. With reactions, voice, file size, sticker, text styles, mentions, album place, forwarded, urgency and expiry where a message has them; `details: true` adds what a screen draws (`media`, `file`, `link`, `contact`, `location`, `bank`) | `threadId`, `threadType?`, `limit?` (a page; omitted = every message), `scan?` (DM socket scan, off unless given), `before?`, `lastMsgId?`, `since?`/`until?` (epoch ms) or `last?` (7d…), paged by `nextSince`, `around?` (a msgId; `scan: 0`: the cache only), `details?`; `gallery?` (`media`, `file`, `link`: only those, newest first, paged by `lastMsgId`) with `senderId?`, `query?`, `ext?` |
-| `zalo_view_media` | Get a received photo, sticker, voice message, video or file: inline (image/audio content), a 10-minute link, or a private tempfile on the server (downloads first if needed) | `msgId`, `threadId?`, `deliver?`, `size?` (`thumb`), `open?` |
+| `zalo_view_media` | Get a received photo, sticker, voice message, video or file: inline (image/audio content), a 10-minute link, or a private tempfile on the server (downloads first if needed) | `msgId`, `threadId?`, `deliver?`, `size?` (`thumb`, `standard`), `open?` |
 | `zalo_react` | React to a message, or take your reactions back (`remove: true`), as `msg react` — refused, nothing sent, when the cliMsgId is neither passed nor cached | `msgId` or `msgIds` (an album), `threadId`, `count?`, `reaction` or `remove`, `threadType?`, `cliMsgId?` |
 | `zalo_undo` | Recall one of your own messages for everyone, as `msg undo`; same cliMsgId rule | `msgId`, `threadId`, `threadType?`, `cliMsgId?` |
 | `zalo_get_group_members` | A group's members — uid and display name — as `group members`; `details` adds picture and role | `groupId`, `details?` |
@@ -426,8 +430,9 @@ zalo-agent --json label delete "Partners" --dry-run           # guarded: --yes t
 zalo-agent read list                                  # what there is, what each takes, which a live account has answered
 zalo-agent read run gif-search --arg keyword=cat      # sticker/GIF catalogs and search, profile rank, block list, nicknames, status…
 zalo-agent read run profile-rank --args '{"id":"<userId>"}'
+zalo-agent read run translate --arg msgId=<msgId> --arg to=en   # Zalo's translation of one cached message (its text goes to Zalo)
 ```
-Reads only: nothing is sent, marked or changed. MCP: `zalo_read` (omit `name` to list).
+Reads only: no message is sent, nothing is marked or changed. MCP: `zalo_read` (omit `name` to list).
 
 ### Write: Zalo's state-changing endpoints with no command of their own
 ```bash
@@ -441,7 +446,7 @@ Every write changes something. 26 of the 27 have been answered by a live account
 
 | File | Contents |
 |------|----------|
-| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 360 commands + 39 MCP tools) |
+| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 362 commands + 39 MCP tools) |
 | [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) | MCP tools, parameters, return shapes, architecture (English and Vietnamese pages) |
 | [oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
 | [login-flow.md](../skills/zalo-cli/references/login-flow.md) | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |

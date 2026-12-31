@@ -184,6 +184,10 @@ describe("the Behaviour rules on the tools that act in a conversation", () => {
             const r = await call(tool, { msgId: "7100000000002", dryRun: true, reaction: ":>" });
             assert.equal(outside(r), true, `${tool}: ${r.error}`);
         }
+        // A read about a message, too: the words of another conversation are not translated for it.
+        const translate = (msgId) => call("zalo_read", { name: "translate", args: { msgId } });
+        assert.equal(outside(await translate("7100000000002")), true);
+        assert.match((await translate("7100000000001")).error ?? "", /not switched on for this sign-in/);
         const undo = await call("zalo_undo", { msgId: "7100000000001", dryRun: true });
         assert.equal(Boolean(outside(undo) || level(undo)), false, undo.error);
         // Deleting needs full; the customer's rule is reply.

@@ -102,6 +102,7 @@ Each event = 1 JSON body. A person is named by **the alias you set for them firs
 {"event":"undo","threadId":"...","msgId":"<the RECALLED message>","isSelf":false,"applied":true}
 {"event":"deleted_for_me","threadId":"...","msgId":"<the DELETED message>","applied":true}
 {"event":"deleted_for_everyone","threadId":"...","msgId":"<the DELETED message>","removedBy":"<who deleted it, or null>","applied":true}
+{"event":"message_changed","threadId":"...","msgId":"<the message>","change":"live_location_ended|live_video_ended"}
 {"event":"board_changed","threadId":"...","type":"new_pin_topic"}
 {"event":"group_gone","accountId":"...","threadId":"...","reason":"leave|removed|blocked|disbanded","leftAt":0,"mode":"purge|keep","source":"event|own-action|group-info|policy","purged":{"messages":0,"files":0,"filesShared":0}}
 {"event":"catalog_changed","act":"edit_prod","catalogId":"...","productIds":["..."],"ts":0,"control":{...}}

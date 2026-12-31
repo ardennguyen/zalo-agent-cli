@@ -128,9 +128,11 @@ import {
     removeEvenWhenBusy,
     storeHistoryMessage,
     storeLiveDelete,
+    storeLiveUpdate,
     tellsInstead,
     storeLiveUndo,
 } from "./live-store.js";
+import { isUpdateMessage } from "../zalo/transfer-sync/message-types.js";
 import { IDLE_EVICTED_REASON, IDLE_GAP_REASON } from "./listener-lifecycle.js";
 import {
     DEFAULT_DRAIN_TIMEOUT_MS,
@@ -677,6 +679,10 @@ export function createSelfHeal({
             const msg = isGroup ? new GroupMessage(ownId, row) : new UserMessage(ownId, row);
             if (isRemovalMessage(msg.data)) {
                 if (removeEvenWhenBusy(() => storeLiveDelete(msg)).stored) out.removals++;
+                return;
+            }
+            if (isUpdateMessage(msg.data)) {
+                removeEvenWhenBusy(() => storeLiveUpdate(msg));
                 return;
             }
             const r = storeHistoryMessage(msg, { src: "offline" });

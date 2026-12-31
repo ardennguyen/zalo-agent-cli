@@ -68,7 +68,7 @@ export const DELIVERED_QUEUE_DELAY_MS = 150;
  * Live msgTypes that must never be acknowledged: they go to their own
  * handlers, never into the delivered batch.
  */
-const NO_RECEIPT_TYPES = new Set(["chat.delete", "chat.undo", "chat.e2ee.replace"]);
+const NO_RECEIPT_TYPES = new Set(["chat.delete", "chat.undo", "chat.e2ee.replace", "chat.msg.update"]);
 
 /**
  * POST `params=<session-AES(JSON)>` to a Zalo endpoint and resolve its answer.

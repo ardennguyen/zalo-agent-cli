@@ -4,13 +4,14 @@
  * messages of a call are looked up in one statement.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { rawMessages } from "../core/same-ids.js";
 
 /** @type {AsyncLocalStorage<{named: string[], messages: Map<string, string|null>, board: Map<string, string[]>}>} */
 const calls = new AsyncLocalStorage();
 
 /** The messages a call names. */
 const messagesOf = (a) =>
-    [a?.msgId, a?.quoteMsgId, ...(Array.isArray(a?.msgIds) ? a.msgIds : [])]
+    [a?.msgId, a?.quoteMsgId, ...(Array.isArray(a?.msgIds) ? a.msgIds : []), ...rawMessages(a?.args)]
         .filter((v) => v !== undefined && v !== null && v !== "")
         .map(String);
 

@@ -138,7 +138,7 @@ describe("the download queue's index", () => {
             assert.equal(await startSearchIndexBuilder({ log: () => {} }).gallery, true);
             await resetSearchIndexBuilder();
             assert.equal(storedOpaqueIdsNoted(), true);
-            clearSyncState("opaqueIdsNoted");
+            clearSyncState("tagIdsNoted");
             assert.equal(await startSearchIndexBuilder({ log: () => {} }).gallery, true);
             assert.equal(storedOpaqueIdsNoted(), true);
         } finally {

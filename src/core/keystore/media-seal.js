@@ -350,7 +350,7 @@ function decryptChunk(dek, staticHash, i, final, sealed) {
  * A new header for a file of `size` plaintext bytes: its bytes, its DEK and the hash the chunks are bound to.
  *
  * @param {{id: string, dir: string}} scope
- * @param {object} meta - msgId, att, thumb, mime, ext, and `mimeFrom`/`animated`/`videoCodec`/`audioCodec` when the
+ * @param {object} meta - msgId, att, thumb, hd, mime, ext, and `mimeFrom`/`animated`/`videoCodec`/`audioCodec` when the
  *   type was read from the bytes
  * @param {number} size
  */
@@ -360,6 +360,8 @@ function newHeader(scope, meta, size) {
         msgId: meta.msgId === null || meta.msgId === undefined ? null : String(meta.msgId),
         att: Number.isInteger(meta.att) ? meta.att : 0,
         thumb: Boolean(meta.thumb),
+        // The second copy of a photo (../photo-copies.js).
+        ...(meta.hd ? { hd: true } : {}),
         mime: meta.mime ? String(meta.mime) : null,
         ext: meta.ext ? String(meta.ext) : null,
         // `mimeFrom: "bytes"`: `mime` was read from the file's own bytes (src/core/media-type.js), not declared by a
@@ -388,8 +390,8 @@ function newHeader(scope, meta, size) {
  * Seal a whole buffer (a download) for one account.
  *
  * @param {string|{id: string, dir: string}} scope - an account folder, or a scope
- * @param {{msgId?: string|null, att?: number, thumb?: boolean, mime?: string|null, ext?: string|null,
- *   mimeFrom?: "bytes", animated?: boolean, videoCodec?: string, audioCodec?: string}} meta
+ * @param {{msgId?: string|null, att?: number, thumb?: boolean, hd?: boolean, mime?: string|null,
+ *   ext?: string|null, mimeFrom?: "bytes", animated?: boolean, videoCodec?: string, audioCodec?: string}} meta
  * @param {Buffer} plaintext
  * @returns {Buffer}
  * @throws {KeystoreError} when the media key cannot be had (fail closed: nothing is written in the clear instead)

@@ -9,9 +9,10 @@
  * - someone typing or sending a file, as a system event `typing` (ids only), which is gone after Zalo's own time;
  * - what other people and the account's other devices changed, each as a system event of its own `type`: `receipt` (how
  *   far someone read, or was sent, a conversation), `recall` (the account's own message; another person's comes to every
- *   reader as `undo`), `message_deleted` and `conversation_deleted` (for this account only), `friend`, `group`, `board`
+ *   reader as `undo`), `message_changed` (its live location or live video ended), `message_deleted` and `conversation_deleted` (for this account only), `friend`, `group`, `board`
  *   (pins, notes, polls, reminders), `reminder_due`, `conversation_state` (pin, mute, archive, labels, auto-delete),
- *   `account_state_changed` (`what`: a list or setting to read again), `presence` and `resync` (./client-event-views.js);
+ *   `account_state_changed` (`what`: a list or setting to read again), `emoji_status` (a friend's, or the account's own,
+ *   set or removed), `presence` and `resync` (./client-event-views.js);
  *   one that happened while the client was away carries `catchUp: true`, so nobody rings a bell for it;
  * - after a catch-up, how many messages came back and whether some may still be missing, as a system event `coverage`
  *   (counts and times only, #86). A client reads the messages themselves from the history.
@@ -67,7 +68,7 @@ const iso = (ts) => new Date(ts).toISOString();
  * @param {(msgIds: string[]) => number} [o.countOf] - how many reactions the first of these messages has now
  * @param {(userId: string, raw?: string|null) => string|null} [o.nameFor] - a person's name as Zalo shows it to the owner
  * @returns {Record<string, (...args: any[]) => boolean>} one function per kind (`own`, `reaction`, `readState`, `typing`,
- *   `coverage`, `receipts`, `recall`, `deleted`, `friend`, `group`, `board`, `poll`, `reminderDue`, `control`,
+ *   `coverage`, `receipts`, `recall`, `deleted`, `changed`, `friend`, `group`, `board`, `poll`, `reminderDue`, `control`,
  *   `conversationState`, `account`, `presence`, `resync`); each says whether it added something
  */
 export function createClientEvents({
@@ -198,6 +199,21 @@ export function createClientEvents({
             return any;
         },
 
+        /** A stored message that shows something else now (src/core/live-store.js `storeLiveUpdate`). */
+        changed(msg, update) {
+            const threadId = String(msg?.threadId ?? "");
+            if (!update?.stored || !threadId) return false;
+            const { msgId, change } = update;
+            return tell({
+                type: "message_changed",
+                threadId,
+                threadType: msg.type === 1 ? "group" : "dm",
+                msgIds: [msgId],
+                change,
+                text: `Message ${msgId} in ${threadId}: ${change.replaceAll("_", " ")}`,
+            });
+        },
+
         /** The friend list, a request, a block (the listener's `friend_event`); a 1-1 pin is a `board` event. */
         friend(event) {
             const pin = boardView(event);
@@ -270,6 +286,19 @@ export function createClientEvents({
             if (ev?.event === "block_sharing_changed") {
                 const { threadId, threadType, blocked, catchUp } = ev;
                 return this.conversationState({ threadId, threadType, blockSharing: blocked }, { catchUp });
+            }
+            if (ev?.event === "emoji_status") {
+                const { userId, action, emojiStatus, catchUp } = ev;
+                if (!userId || !mayName(userId)) return false;
+                return tell({
+                    type: "emoji_status",
+                    userId,
+                    action,
+                    isSelf: userId === String(ownId),
+                    ...(emojiStatus !== undefined && { emojiStatus }),
+                    catchUp,
+                    text: `Emoji status ${action}: ${who(userId)}`,
+                });
             }
             const what = ACCOUNT_CHANGES[ev?.event];
             return what ? this.account(what, { changed: ev.changed, catchUp: ev.catchUp }) : false;

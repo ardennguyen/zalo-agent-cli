@@ -416,6 +416,7 @@ describe("`listen` prints them only when asked", () => {
             bank_accounts_changed: "settings",
             oa_block_changed: "settings",
             stickers_changed: "settings",
+            emoji_status: "emoji-status",
         });
     });
 

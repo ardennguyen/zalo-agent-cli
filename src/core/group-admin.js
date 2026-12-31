@@ -7,6 +7,7 @@
  * its membership.
  */
 import { extractErrorCode, toIso } from "./friend-requests.js";
+import { isCommunityOf, isFrozen } from "./group-picture.js";
 import { errorCodeOf } from "../zalo/errors.js";
 
 /**
@@ -134,6 +135,7 @@ export function groupInfoFrom(result, groupId, { details = false } = {}) {
         name: g.name ?? null,
         description: g.desc || null,
         type: g.type ?? null,
+        ...(isCommunityOf(g.type, g.totalMember) && { community: true }),
         creatorId: g.creatorId ?? null,
         adminIds: Array.isArray(g.adminIds) ? g.adminIds.map(String) : [],
         totalMember: g.totalMember ?? null,
@@ -143,6 +145,8 @@ export function groupInfoFrom(result, groupId, { details = false } = {}) {
         visibility: g.visibility ?? null,
         pendingApproval: Array.isArray(g.pendingApprove?.uids) ? g.pendingApprove.uids.length : 0,
         settings: g.setting ?? null,
+        // Nobody may write there for now (./group-picture.js).
+        ...(isFrozen(g.status) && { sendFrozen: true }),
         ...(details && {
             globalId: g.globalId ? String(g.globalId) : null,
             subType: g.subType ?? null,

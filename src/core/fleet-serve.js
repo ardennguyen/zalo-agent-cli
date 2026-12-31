@@ -83,23 +83,30 @@ export function runSelf(args, { env = process.env, input = null } = {}) {
  * SIGINT is the Ctrl+C the commands stop cleanly on (a re-run resumes).
  *
  * @param {string[]} args
- * @param {{env?: NodeJS.ProcessEnv}} [o]
- * @returns {{done: Promise<{code: number, stdout: string, stderr: string}>, cancel: () => void}}
+ * @param {{env?: NodeJS.ProcessEnv, onProgress?: (event: object) => void, input?: string, keep?: number}} [o] - `input`:
+ *   its standard input; `keep`: how many characters of its output are kept, the last ones
+ * @returns {{done: Promise<{code: number, stdout: string, stderr: string}>, cancel: (signal?: string) => void}}
  */
-export function startSelf(args, { env = process.env, onProgress = null } = {}) {
+export function startSelf(args, { env = process.env, onProgress = null, input = null, keep = 262_144 } = {}) {
     const child = spawn(process.execPath, [process.argv[1], ...args], {
         env: { ...env, ZALO_JSON_MODE: "1", ...(onProgress ? { ZALO_JOB_PROGRESS: "1" } : {}) },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
     });
+    if (input !== null) {
+        child.stdin.on("error", () => {});
+        child.stdin.end(input);
+    }
     const done = new Promise((resolve) => {
         let stdout = "";
         let stderr = "";
         // Keep the end of long outputs: the result is the last JSON line, the error the last lines.
-        const cap = (s) => (s.length > 262_144 ? s.slice(-262_144) : s);
+        const cap = (s) => (s.length > keep ? s.slice(-keep) : s);
+        child.stdout.setEncoding("utf8");
         child.stdout.on("data", (d) => (stdout = cap(stdout + d)));
         // Progress lines (JOB_PROGRESS_MARK + JSON) are handed over as they come and kept out of the error text.
         let partial = "";
+        child.stderr.setEncoding("utf8");
         child.stderr.on("data", (d) => {
             if (!onProgress) {
                 stderr = cap(stderr + d);
@@ -118,13 +125,16 @@ export function startSelf(args, { env = process.env, onProgress = null } = {}) {
             }
         });
         child.on("error", (e) => resolve({ code: 1, stdout, stderr: stderr + e.message }));
-        child.on("exit", (code, signal) => resolve({ code: code ?? (signal ? 130 : 1), stdout, stderr }));
+        const over = (code, signal) => resolve({ code: code ?? (signal ? 130 : 1), stdout, stderr });
+        // Its last words may still be on their way when it exits; a child of its own may hold them open.
+        child.on("close", over);
+        child.on("exit", (code, signal) => setTimeout(over, 5000, code, signal).unref?.());
     });
     return {
         done,
-        cancel: () => {
+        cancel: (signal = "SIGINT") => {
             try {
-                child.kill("SIGINT");
+                child.kill(signal);
             } catch {
                 /* gone */
             }

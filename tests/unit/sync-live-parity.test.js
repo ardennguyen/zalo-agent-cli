@@ -106,6 +106,18 @@ const CASES = [
         },
     },
     {
+        name: "live location",
+        expect: "live_location",
+        live: { msgType: "chat.livelocation", content: { params: J({ lat: 10.7, long: 106.6 }) } },
+        sync: { msgType: 32, content: "", meta: { attachsList: [{ params: J({ lat: 10.7, long: 106.6 }) }] } },
+    },
+    {
+        name: "changed background",
+        expect: "theme",
+        live: { msgType: "chat.sync.theme", content: { params: J({ id: "5", title: "Biển" }) } },
+        sync: { msgType: 29, content: "", meta: { attachsList: [{ params: J({ id: "5", title: "Biển" }) }] } },
+    },
+    {
         // The text comes from the attachment's params. The live path passed an
         // empty meta, so it never found them.
         name: "reminder / todo event",

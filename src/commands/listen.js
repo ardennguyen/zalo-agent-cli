@@ -90,7 +90,9 @@ import {
     notePollMessage,
     storeReceipts,
     isRemovalMessage,
+    storeLiveUpdate,
 } from "../core/live-store.js";
+import { isUpdateMessage } from "../zalo/transfer-sync/message-types.js";
 import { downloadSyncedMedia } from "../core/sync-v2/media.js";
 import { SyncManager } from "../core/sync.js";
 import { keepRunningWhenBusy } from "../core/busy-wait.js";
@@ -100,6 +102,7 @@ import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
+import { createMediaCleanup } from "../core/media-cleanup.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
@@ -185,7 +188,7 @@ export function registerListenCommand(program) {
         )
         .option(
             "-e, --events <types>",
-            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device, or a reminder falls due), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings, bank accounts, stickers or blocked official accounts changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time, its block on copying and forwarding, a group's poll or the labels changed on another device), quick-message (a quick message created, edited or deleted on another device), auto-reply (the auto-reply rules changed on another device) and receipt (how far a person read, or was sent, a conversation)",
+            "Comma-separated event types: message,friend,group,reaction,read (default), plus the opt-in typing (someone is typing), upload (Zalo finished processing a video or file you uploaded), catalog (a product catalog changed on another device), reminder (a DM reminder was created, updated or removed on another device, or a reminder falls due), devices (the account's device list changed), online (a user's last-online time, as Zalo pushes it), settings (this account's own settings, bank accounts, stickers or blocked official accounts changed on another device), conversation (a conversation muted or unmuted, archived or back, its auto-delete time, its block on copying and forwarding, a group's poll or the labels changed on another device), quick-message (a quick message created, edited or deleted on another device), auto-reply (the auto-reply rules changed on another device), emoji-status (a friend, or this account, set or removed the emoji beside the picture) and receipt (how far a person read, or was sent, a conversation)",
             "message,friend,group,reaction,read",
         )
         .option("-f, --filter <type>", "Message filter: user (DM only), group (groups only), all", "all")
@@ -781,7 +784,11 @@ export function registerListenCommand(program) {
             /** Output event as JSON or human-readable, save locally, then post to webhook */
             function emitEvent(data, humanMsg) {
                 // Hidden chats, as the flags say: left out (default), contentless, or shown after the PIN.
-                const view = hiddenEventView(data, listenHidden, listenHiddenMode, { name: data?.event });
+                // One without a conversation is about the person it names.
+                const view = hiddenEventView(data, listenHidden, listenHiddenMode, {
+                    name: data?.event,
+                    idOf: (e) => e?.threadId ?? e?.userId,
+                });
                 if (!view) return;
                 if (view.hidden) {
                     data = view;
@@ -844,6 +851,14 @@ export function registerListenCommand(program) {
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[listen] ${l}`),
             });
+            // "Manage photos and files" (src/core/media-cleanup.js): what an earlier process left goes on now.
+            const mediaCleanup = createMediaCleanup({
+                ownId: activeAcc.ownId,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[listen] ${l}`),
+            });
+            mediaCleanup.resume();
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
             let daemonPresence = null;
@@ -1224,6 +1239,22 @@ export function registerListenCommand(program) {
                                 if (!r.stored) console.error(`[listen] delete-for-me not applied: ${r.reason}`);
                             };
                             remove(0);
+                            heartbeat();
+                            return;
+                        }
+
+                        // Nor is an update of an earlier message (a live location ended) a message.
+                        if (isUpdateMessage(msg.data)) {
+                            const update = (tries) => {
+                                const r = storeLiveUpdate(msg, { inOrder: true });
+                                if (againWhenBusy(r, tries, update) || !r.stored || mute) return;
+                                const { msgId, change } = r;
+                                emitEvent(
+                                    { event: "message_changed", threadId: msg.threadId, msgId, change },
+                                    `Changed: ${msgId} in ${msg.threadId} (${change.replaceAll("_", " ")})`,
+                                );
+                            };
+                            update(0);
                             heartbeat();
                             return;
                         }
@@ -1671,6 +1702,7 @@ export function registerListenCommand(program) {
                 channel?.stop();
                 policyRuntime.stop();
                 storageJobs.stop();
+                mediaCleanup.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();
@@ -1727,6 +1759,7 @@ export function registerListenCommand(program) {
                     onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
                     // `db purge-media`: the oldest stored media alone.
                     onMediaPurge: (p) => mediaPurge.serve(p),
+                    onMediaCleanup: (p) => mediaCleanup.serve(p),
                     // The fleet controller's usage route.
                     onUsage: async (p) => ({ account: await usageNow(p) }),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.

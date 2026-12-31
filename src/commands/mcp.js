@@ -222,6 +222,7 @@ import {
     startStorageJobs,
     startUsageCache,
 } from "../core/storage-quota.js";
+import { createMediaCleanup } from "../core/media-cleanup.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
@@ -232,7 +233,8 @@ import { describeQueueOverflow, queueOverflowSystemEvent } from "../core/overflo
 import { ThreadNameCache } from "../mcp/thread-name-cache.js";
 import { nameFor, noteGroupPictures, senderNameFields, startDaemonAliases } from "../core/contact-names.js";
 import { forgetGroupMembers, noteMemberEvent } from "../core/group-picture.js";
-import { onFacesLearned } from "../core/member-lookup.js";
+import { onFacesLearned, readGroupAgain } from "../core/member-lookup.js";
+import { onEmojiStatuses } from "../core/emoji-status.js";
 import { onNamesLearned } from "../core/stored-names.js";
 import { startDeferredNames } from "../core/sync-v2/deferred-names.js";
 import { messageExtras } from "../core/message-extras.js";
@@ -1604,6 +1606,16 @@ export function registerMCPCommands(program) {
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[mcp] ${l}`),
             });
+            // "Manage photos and files" (src/core/media-cleanup.js): what an earlier process left goes on now.
+            const mediaCleanup = createMediaCleanup({
+                ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
+                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[mcp] ${l}`),
+            });
+            mediaCleanup.resume();
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
             // A park and its wake stay out of the buffer a wait reads (createBufferStateFilter says why).
@@ -1913,6 +1925,7 @@ export function registerMCPCommands(program) {
             tellNames = (what) => clientEvents.account(what);
             onNamesLearned(() => tellNames("names"));
             onFacesLearned(() => tellNames("names"));
+            onEmojiStatuses(() => clientEvents.account("emoji_statuses"));
             // For a chat client behind the webhook (`webhookOwnMoved`, off by default): one of the account's own messages
             // was stored, ids only (src/mcp/own-moved.js).
             const ownMoved = createOwnMoved({
@@ -2372,6 +2385,12 @@ export function registerMCPCommands(program) {
                         else console.error(`[mcp] delete-for-me not applied: ${r.reason}`);
                         return;
                     }
+                    // Nor is an update of an earlier message (a live location ended) a message.
+                    if (stored.update) {
+                        if (againWhenBusy(stored.update, tries, (n) => onMessage(msg, n))) return;
+                        clientEvents.changed(msg, stored.update);
+                        return;
+                    }
                     if (!stored.stored) {
                         const later = againWhenBusy(stored, tries, (n) => onMessage(msg, n));
                         console.error(`[mcp] message not stored${later ? " yet" : ""}: ${stored.reason}`);
@@ -2519,7 +2538,7 @@ export function registerMCPCommands(program) {
                         return;
                     }
                     storeGroupEventRow(event, { ownId: activeAcc.ownId });
-                    noteMemberEvent(event);
+                    if (noteMemberEvent(event)) readGroupAgain(api, event.threadId, { ownId: activeAcc.ownId });
                     if (event?.data?.fullAvt || event?.data?.avt)
                         noteGroupPictures({ [String(event.threadId)]: event.data });
                     const groupName = typeof event?.data?.groupName === "string" ? event.data.groupName.trim() : "";
@@ -2604,6 +2623,7 @@ export function registerMCPCommands(program) {
                 notifier?.destroy();
                 policyRuntime.stop();
                 storageJobs.stop();
+                mediaCleanup.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();
@@ -2832,6 +2852,7 @@ export function registerMCPCommands(program) {
                         }),
                         // `db purge-media`: the oldest stored media alone.
                         onMediaPurge: (p) => mediaPurge.serve(p),
+                        onMediaCleanup: (p) => mediaCleanup.serve(p),
                         // The fleet controller's usage route: what this server's admin API answers.
                         onUsage: async (p) => ({ account: await usageNow(p) }),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.

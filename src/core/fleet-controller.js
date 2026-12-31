@@ -36,6 +36,8 @@
  *                                                   every account
  *     GET    /routes                                account id -> loopback port and path, for a host agent that
  *                                                   keeps the reverse proxy's routes (this process edits no proxy)
+ *     *      /accounts/<ownId>/media-use, /media-cleanups…   its media by conversation, kind and age, and the deletion or
+ *                                                   ZIP of a choice of it (./fleet-media.js)
  *     GET    /usage                                 storage of every account, summed per user and tenant (./admin-api.js
  *                                                   with ./storage-quota.js hostUsage)
  *     ...    /accounts/qr[...]                      the QR add flow (./fleet-qr.js)
@@ -135,6 +137,8 @@ export function signedOutOf(remote) {
  * @param {{handle: Function, stopAll: Function}|null} [args.jobs] - the account jobs (./fleet-jobs.js); null: 501
  * @param {((ownId: string, o: {mediaDays: boolean}) => Promise<object>)|null} [args.usageOf] - one account's storage,
  *   read without a Zalo session; null: 501
+ * @param {{handle: Function, release: Function, revoke: Function}|null} [args.media] - the media use and clean-ups of an
+ *   account, running or stopped (./fleet-media.js); null: 501
  * @param {{handle: Function, revoke: Function}|null} [args.exports] - exports of stopped accounts (./fleet-export.js);
  *   null: 501
  * @param {{snapshot: Function}|null} [args.host] - host health (./host-metrics.js); null: 501
@@ -168,6 +172,7 @@ export function createFleetController({
     jobs = null,
     usageOf = null,
     exports = null,
+    media = null,
     host = null,
     session = () => null,
     sessionNotices = null,
@@ -514,6 +519,16 @@ export function createFleetController({
      * @returns {Promise<boolean>}
      */
     async function handle(req, res, ctx) {
+        /** What a request holds until it is over, whichever way it ends. */
+        const held = [];
+        try {
+            return await serve(req, res, ctx, (free) => free && held.push(free));
+        } finally {
+            for (const free of held) free();
+        }
+    }
+
+    async function serve(req, res, ctx, holds) {
         const path = ctx.path;
         if (qr && (path === "/accounts/qr" || path.startsWith("/accounts/qr/"))) return qr.handle(req, res, ctx);
         const getOnly = () => (send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" }), true);
@@ -561,7 +576,7 @@ export function createFleetController({
             send(res, 200, { supervisor: driver.kind, accounts: await accountsView() });
             return true;
         }
-        const jm = /^\/accounts\/([^/]+)(\/(jobs|export)(?:\/.*)?|\/usage)$/.exec(path);
+        const jm = /^\/accounts\/([^/]+)(\/(jobs|export|media-use|media-cleanups)(?:\/.*)?|\/usage)$/.exec(path);
         if (jm) {
             const id = decodeURIComponent(jm[1]);
             if (!ACCOUNT_ID.test(id))
@@ -577,6 +592,11 @@ export function createFleetController({
             if (jm[2] === "/usage") {
                 if (!usageOf) return (send(res, 501, { error: "no account usage here", code: "NOT_SUPPORTED" }), true);
                 if (!refuseUnleased(res, id)) await serveUsage(id, req, res);
+                return true;
+            }
+            if (jm[3].startsWith("media-")) {
+                if (!media) return (send(res, 501, { error: "no media use here", code: "NOT_SUPPORTED" }), true);
+                if (!refuseUnleased(res, id)) await media.handle(id, jm[2], req, res, ctx);
                 return true;
             }
             if (jm[3] === "export") {
@@ -616,6 +636,7 @@ export function createFleetController({
             if (!guard(req, res, "remove", ownId)) return true;
             log(`[fleet] remove ${ownId} (${ctx.who} ${ctx.ip})`);
             const stopped = await stopFor(ownId, "admin-remove");
+            holds(await media?.release(ownId, { hold: true }));
             exports?.revoke(ownId, "the account is removed");
             let signedOut = null;
             const failed = async (detail, { begun }) => {
@@ -813,6 +834,8 @@ export function createFleetController({
             if (!guard(req, res, "logout", ownId)) return true;
             log(`[fleet] logout ${ownId} (${ctx.who} ${ctx.ip})`);
             const stopped = await stopFor(ownId, "admin-logout");
+            holds(await media?.release(ownId, { hold: true }));
+            media?.revoke(ownId);
             exports?.revoke(ownId, "the account is signed out");
             const r = await runCli(["--json", "--account", ownId, "logout", "--yes"]);
             const { reply, reason } = readCliReply(r);
@@ -858,6 +881,7 @@ export function createFleetController({
             if (timer) clearInterval(timer);
             timer = null;
             jobs?.stopAll();
+            media?.stop();
             for (const c of clients) {
                 try {
                     c.end();

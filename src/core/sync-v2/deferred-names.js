@@ -19,10 +19,12 @@ import { writeFileAtomic } from "../../zalo/kernel/atomic-file.js";
 import { resolveNonFriendDms } from "../../zalo/custom/gid.js";
 import { LOOKUP_COOL_DOWN_MS, lookupsCoolingDown, runPacedBatches } from "../../zalo/custom/user-info.js";
 import {
+    ASK_TIMES,
     anyStoredName,
     askedInVain,
     fillBlankSenderName,
     fillOpaqueSender,
+    firstJoinOf,
     isDbOpen,
     listOpaqueDms,
     listUntitledDms,
@@ -222,9 +224,8 @@ export async function fillDeferredNames(
     return { skipped: false, filled, left: still, chats: chatsMoved };
 }
 
-/** Ids one request asks for; how often an id is asked for before a name decides; groups looked at for names per run. */
+/** Ids one request asks for; groups looked at for names per run. */
 const ID_STEP = 50;
-const ASK_TIMES = 2;
 const NAME_GROUPS = 5;
 /** Counted for an id that neither Zalo nor a name told: it is left alone. */
 const GIVEN_UP = 1000;
@@ -236,8 +237,10 @@ const groupRest = new Map();
 
 /**
  * Find out whose the noted opaque ids are (../opaque-ids.js): Zalo is asked; for one it does not tell, twice, the
- * members of the group it is tagged in decide, when exactly one of them has the tag's very name. Then it is kept as
- * matched by name, and Zalo's word replaces it. Otherwise it stays unknown.
+ * members of the group it is tagged in decide, when exactly one of them has the tag's very name and is not known to
+ * have joined after it. Then it is kept as
+ * matched by name, and Zalo's word replaces it. Otherwise it stays unknown. A tag that came without an id is matched by
+ * name at once.
  *
  * @param {object} api
  * @param {object} [o]
@@ -285,9 +288,11 @@ export async function findOpaqueIds(
         const ids = tags.map((t) => t.id);
         try {
             const members = await membersOf(groupId);
-            for (const { id, name } of tags) {
+            for (const { id, name, sentAt } of tags) {
                 const same = members.filter((m) => m.name === name);
-                if (same.length === 1) byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
+                // Whoever joined after the message was sent is not whom it tags.
+                if (same.length === 1 && !isLater(firstJoinOf(groupId, same[0].uid), sentAt))
+                    byName += rememberOpaqueIds([[id, same[0].uid]], { byName: true });
             }
             groupRest.delete(groupId);
             askedInVain(ids, GIVEN_UP);
@@ -300,6 +305,9 @@ export async function findOpaqueIds(
     if (found || byName) log(`people named in messages from the phone: ${found} found, ${byName} by their name`);
     return { found, byName };
 }
+
+/** Whether somebody joined after a message was sent, as far as both times are known. */
+const isLater = (joined, sentAt) => Boolean(joined && sentAt && joined > sentAt);
 
 /** A group's members with their Zalo names; throws unless every one is known, for a name must be the only one. */
 async function namedMembers(api, groupId) {

@@ -9,12 +9,89 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.11.0] — 2026-12-31
+
+#### Security
+
+- **Unless `hiddenChats` is `include`, nothing can be sent or changed in a hidden chat over MCP:** it is refused as reading
+  it is. Hiding and showing a chat, and `zalo_sync`, work as before, and so do
+  the actions on a person (alias, block, unfriend, answering a request), which name no chat. A poll or reminder the server does
+  not know yet cannot be compared. A zCloud cleanup leaves the items of hidden chats alone.
+- **A friend request with words, a raw recall of several messages, and the inbox's `assistant`, `handoff` and `brief`** follow
+  the setting too.
+
+#### Added
+
+- **An HD photo can be kept twice** (policy `media.photos: "both"`; off by default): the standard picture as a JPEG that any
+  device can show, and beside it the HD one as JPEG XL. `zalo_view_media` with `deliver: "link"` then gives the HD copy
+  (`hd: true`), and `size: "standard"` the other; `msg media --hd` on the command line. It takes more storage (docs/configuration.md).
+- **`db backup` says how long it took, how long it held up a writer and how often it began again**, so the journal of a
+  nightly run shows it.
+- **Clean up stored photos and files by choice** (`db media-use`, `db media-cleanup`; for a console the fleet controller's
+  `/accounts/<ownId>/media-use` and `/media-cleanups`): the storage each conversation takes by kind and age; a check of a
+  choice that deletes nothing and says what Zalo or zCloud still has and what would be lost for good; the deletion of exactly
+  that list, which can be stopped and goes on after a restart; and a ZIP of it first, in parts of 2 GB kept for 24 hours.
+  Messages and their text stay and show `mediaCleaned: {at, by, from}` in `zalo_get_history`.
+- **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
+  Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message
+  goes to Zalo only when a person or a tool asks for exactly that message; the translation is stored nowhere. Only where
+  Zalo switched it on for the account: `account-status` says so in `translate.enabled`, for an app to show or hide its
+  button. Each refusal has a stable `code` (too long, too many, language, zCloud needed, …) and `canRetry`. Not yet seen
+  answered by a live account.
+- **Two kinds of message that were stored under Zalo's raw names are known**: a live location somebody shares (type
+  `live_location`; with `details` also `liveLocation`: the place, `state` `live` or `ended`, when it began and ends) and a
+  changed background (type `theme`, "Đã đổi hình nền"). Messages stored before get the new type. They are only read:
+  nothing sends, forwards or pins them. Written from Zalo's format, not yet seen on a live account.
+- **A group where nobody may write for a time:** `sendFrozen: true` on its row in `zalo_list_conversations` and in
+  `zalo_group` `info` (the CLI's `group info` shows the raw `status`), before anything is written there. It follows
+  the live change of the group's status (the `group` event `status`, with `sendFrozen` true or false) and each read of the
+  group, and opening such a group with `zalo_get_history` reads it again, at most once an hour. A send is still tried and
+  Zalo's answer counts. Not yet seen on a live account.
+- **An invitation to a community** has `community: true` in `zalo_group` `invite_boxes` with `details`.
+- **More kinds of message are known by name**, live and from the phone alike: a group call (type `group_call`, "Cuộc gọi
+  nhóm", with `groupCall`), the card of a live broadcast (`live_video`, with `details` also `liveVideo`), a short round
+  video (`video`), a third kind of photo (`photo`: downloaded like any other), a newer form of Zalo's cards (`event`), an
+  Official Account's card (`card`), and a message a group's admin deleted (`deleted`). A greeting card or profile card
+  from the phone has the type its live copy has, `card`, no longer `profile_card`. Messages stored before are corrected
+  once by the daemon, in short steps in the background; old group calls keep the type `link` until a sync stores them again. Written from Zalo's format, not yet seen on a live account.
+- **A live location or live video stopped before its time** shows `state: "ended"`. Zalo's word of it is no longer stored
+  as a message; with `clientEvents` apps get the event `message_changed` (`msgIds`, `change`), and `listen` prints it.
+- **`phoneCall.sim: true`** on a call made over the phone's own line, not over Zalo.
+- **Who deleted a message for everyone** is told for messages from the phone too: `removed: "delete-for-everyone"` with
+  `removedBy`, where Zalo's line names them. While it is not known whom the line names, the message is a `recall`.
+- **What Zalo says about an Official Account's place in the list:** `officialAccount: {groupMsg, topOut}` on its row in
+  `zalo_list_conversations` with `include: ["state"]` (`conv recent --state`), for an app to keep promotion apart as Zalo
+  does. Nothing is left out here. `topOut` is known from messages received live from now on. Such a row says `answered: true`
+  when the account wrote there itself, as rows of strangers do.
+- **The emoji status a friend shows beside the picture:** `emojiStatus: {emoji, pictureUrl, text, endsAt}` (null for none)
+  in `zalo_lookup_user` (the account's own with `self: true`), `zalo_friend` `list` with `details`, and a person's row in
+  `zalo_list_conversations` with `include: ["state"]`. With `clientEvents` apps get the event `emoji_status` when one is
+  set or removed, and `listen --events emoji-status` prints it. Read only when wanted, and only where Zalo switched it on
+  for the account. Not yet seen with real statuses.
+- **Who shares a zCloud plan** and the space each person uses: `zcloud.family` in `account status --json` and the read
+  `account-status` (`owner`, `members` with `userId`, `name`, `avatar`, `usedBytes`, `accepted`, `totalBytes`,
+  `usedBytes`; null when the plan is not shared). Not yet seen for an account with a family plan.
+- **The largest file zCloud takes, in bytes:** `zcloud.limits.perFileBytes` (0 = no limit); Zalo's own number is in MB.
+- **"Accept calls from" has a name for its two old values** (0 and 1), which some accounts still hold. They cannot be set.
+- **A community by its size:** a group of type 0 with more than 100 members counts as one, as on Zalo: `community: true`
+  on its row in `zalo_list_conversations` (`include: ["state"]`) and now in `zalo_group` `info` too, for either kind.
+
+#### Fixed
+
+- **A photo whose address is dead is fetched from its other one** (HD, or the JPEG for the JPEG XL), before it counts as gone.
+- **`listen --events online` follows the hidden-chats setting:** it named the person of a hidden chat.
+- **A tag that comes from the phone without any id names its person too:** it is matched by its name among the group's
+  members, and one that names everybody counts as `@All`. A person told only by a name is a guess: the mention says
+  `byName: true` and never counts as a mention of the account, each message is compared with the group's members anew, and a
+  member who was seen joining after the message is not taken.
+
 ## [4.10.3] — 2026-12-31
 
 #### Security
 
 - **Ids are read the same way everywhere, and an id written in an unusual way is refused with `BAD_ID`.** Before, such an id could get past a conversation hold or the hidden-chats setting.
-- **A message, reminder, poll or note is always checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. Before, an agent limited to one
+- **A message, reminder, poll or note is checked in the conversation it is in**, and naming another one is refused with `WRONG_CONVERSATION`. An item the
+  server does not know yet cannot be compared; forwarding names another conversation on purpose. Before, an agent limited to one
   conversation could view media or a reminder of another by naming its own beside it.
 - **Reminders, polls, notes, group info and members, labels, auto-delete, the zCloud index, the search history and `mcp wait` follow the hidden-chats setting**, as message history does. The
   raw label calls and the search history follow it too when Zalo sends the list as text.

@@ -14,6 +14,7 @@
 import { NO_WORK_MESSAGE, NO_WORK_POWER } from "../core/agent-powers.js";
 import { CONVERSATION_HELD } from "../core/conversation-holds.js";
 import { readThreadIds } from "../core/hidden-chats.js";
+import { readMessageId } from "../core/local-reads.js";
 import { CONVERSATION_UNCHECKED, GROUP_NOT_OURS } from "./known-id-guard.js";
 
 /** A value as a conversation id, or null. */
@@ -85,7 +86,10 @@ export const ROUTED_THREADS = {
     zalo_label: (a) => (a.action === "assign" || a.action === "unassign" ? [id(a.threadId), ...list(a.threadIds)] : []),
     zalo_cloud: (a) => list(a.threadIds),
     zalo_sync: (a) => [id(a.threadId), ...list(a.threadIds)],
-    zalo_read: (a) => readThreadIds(a.args ?? {}, a.name),
+    zalo_read: (a, look) => [
+        ...readThreadIds(a.args ?? {}, a.name),
+        ...sourcesOf({ msgId: readMessageId(a.name, a.args) }, look),
+    ],
     zalo_write: (a) => readThreadIds(a.args ?? {}, a.name),
 };
 

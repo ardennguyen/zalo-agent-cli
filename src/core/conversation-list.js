@@ -2,9 +2,9 @@
  * What a row of the conversation list shows besides its name: `zalo_list_conversations` and `conv recent --json` add the
  * same fields, read from the local cache with no request, each left out when the cache does not know it.
  */
-import { accountKind, canBeStranger } from "./account-kind.js";
+import { ACCOUNT_KIND, accountKind, canBeStranger } from "./account-kind.js";
 import { parseRawData } from "./cached-message.js";
-import { personNameFields, senderNameFields } from "./contact-names.js";
+import { officialGroupMsg, personNameFields, senderNameFields } from "./contact-names.js";
 import {
     LIVE_GROUP_EVENT_PREFIX,
     getConvState,
@@ -17,9 +17,11 @@ import {
     newestReactionToOwn,
     unreadUrgency,
     unreadWithMentions,
+    userOfOpaqueId,
 } from "./db.js";
 import { isCommunity } from "./group-picture.js";
 import { mentionRanges } from "./message-extras.js";
+import { wantId } from "./opaque-ids.js";
 import { storedUserName } from "./stored-names.js";
 import { isKnownFriend } from "./typing.js";
 import { isBotId } from "./zbot/ingest.js";
@@ -32,6 +34,35 @@ const URGENT = Object.freeze({ 1: "important", 2: "urgent" });
 /** The uid of `@All`. */
 const MENTION_ALL = "-1";
 
+const DELETED_BY_ADMIN = 33;
+
+/**
+ * Who removed a message of the phone's copy, when not its sender: the phone keeps the line Zalo shows for it, which
+ * names whoever deleted it for everyone. Null for a recall, and while it is not known whom the line names.
+ *
+ * @returns {{userId: string|null}|null}
+ */
+function phoneRemoval(row, raw) {
+    if (raw.src !== "sync-v2") return null;
+    const objectOf = (v) => {
+        try {
+            const o = typeof v === "string" ? JSON.parse(v) : v;
+            return o && typeof o === "object" ? o : {};
+        } catch {
+            return {};
+        }
+    };
+    const params = objectOf(raw.attachments?.[0]?.params);
+    const named = String(objectOf(params.custom_message).highLightsV2?.[0]?.uid ?? "");
+    const by = userOfOpaqueId(named) ?? named;
+    const known = /^[1-9]\d*$/.test(by);
+    if (by && !known) wantId(by); // the phone's own id of a person: known at a later read
+    const other = known && by !== (userOfOpaqueId(String(row.senderId ?? "")) ?? String(row.senderId ?? ""));
+    // The line of a recall and of an admin's deletion is one kind: until it is known who did it, it is a recall.
+    if (!other && raw.msgType !== DELETED_BY_ADMIN) return null;
+    return { userId: other ? by : null };
+}
+
 /**
  * How a removed message was removed, from its tombstone (./db.js); `recall` when the record does not say.
  *
@@ -41,10 +72,11 @@ const MENTION_ALL = "-1";
  */
 export function removalOf(row) {
     const raw = parseRawData(row.raw_data);
-    if (raw.removedAs !== "delete-for-everyone") {
+    const phone = raw.removedAs ? null : phoneRemoval(row, raw);
+    if (raw.removedAs !== "delete-for-everyone" && !phone) {
         return { removed: raw.removedAs === "delete-for-me" ? "delete-for-me" : "recall" };
     }
-    const userId = raw.removedBy ?? null;
+    const userId = phone ? phone.userId : (raw.removedBy ?? null);
     return {
         removed: "delete-for-everyone",
         removedBy: userId ? { userId, ...personNameFields(userId, null) } : null,
@@ -112,10 +144,10 @@ export function previewOf(rows, ownId, now = Date.now()) {
     return null;
 }
 
-/** Whom a message from somebody else names that concerns the account: itself, else everyone, else null. */
+/** Whom a message from somebody else names that concerns the account: itself (never by a name alone), everyone, or null. */
 function mentionKind(row, ownId) {
     const mentions = parseRawData(row.raw_data).mentions;
-    const uids = Array.isArray(mentions) ? mentions.map((m) => String(m?.uid ?? "")) : [];
+    const uids = Array.isArray(mentions) ? mentions.filter((m) => !m?.byName).map((m) => String(m?.uid ?? "")) : [];
     return uids.includes(String(ownId)) ? "me" : uids.includes(MENTION_ALL) ? "all" : null;
 }
 
@@ -183,19 +215,30 @@ export function conversationDetails(
  * and, for a person, whether they are a friend; the unread message that names the account (groups), to jump to.
  * `isFriend` is never said of My Documents, an Official Account or a bot: Zalo has them neither as friends nor as
  * strangers. Nor of a conversation of the account's own Zalo Bot (`zb:`), whose person has no id on the account.
- * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this stranger, on any device; Zalo then lists them with the other conversations.
+ * `community`: the group is one. {@link unseenMarks} for both kinds. `answered`: the account wrote to this
+ * stranger or Official Account, on any device; Zalo then lists them with the other conversations (an Official Account only
+ * for a while).
  *
  * @param {object} t - a row of recentConversations
  * @param {{ownId: string, read?: object, isFriend?: (id: string) => boolean|null, api?: object|null,
  *   state?: object|null, mentionOf?: typeof unreadMention}} o -
  *   `api`: current session, to know My Documents by its login; `state`: its `conv_state` row, read when left out
  * @returns {{accountKind?: string, accountVerified?: true, isFriend?: boolean, answered?: true,
+ *   officialAccount?: {groupMsg: number|null, topOut: number|null},
  *   mention?: {msgId: string, kind: "me"|"all"}, community?: true, urgent?: "important"|"urgent",
  *   reaction?: {msgId: string, userId: string, name: string|null, icon: string, at: string}}}
  */
 export function listMarks(
     t,
-    { ownId, read, isFriend = isKnownFriend, api = null, state = undefined, mentionOf = unreadMention },
+    {
+        ownId,
+        read,
+        isFriend = isKnownFriend,
+        api = null,
+        state = undefined,
+        mentionOf = unreadMention,
+        rowsOf = newestMessages,
+    },
 ) {
     const id = String(t.threadId);
     if (t.type !== "group") {
@@ -205,8 +248,9 @@ export function listMarks(
         return {
             ...(kind && { accountKind: kind }),
             ...(verified && { accountVerified: true }),
+            ...(kind === ACCOUNT_KIND.OFFICIAL && { officialAccount: officialPlace(id, ownId, rowsOf) }),
             ...(friend !== null && { isFriend: friend }),
-            ...(friend === false && hasOwnMessage(id, ownId) && { answered: true }),
+            ...((friend === false || kind === ACCOUNT_KIND.OFFICIAL) && hasOwnMessage(id, ownId) && { answered: true }),
             ...unseenMarks(id, ownId, read, state),
         };
     }
@@ -216,6 +260,24 @@ export function listMarks(
         ...(mention && { mention }),
         ...unseenMarks(id, ownId, read, state),
     };
+}
+
+/**
+ * What Zalo says about where an Official Account is listed: `groupMsg` from its profile, 0 for among the other
+ * conversations, and `topOut` of its newest message, where 1 says the same when the profile says nothing. Zalo keeps the
+ * others out of the list, the total of unread messages and the notifications, unless the account wrote there. Only told
+ * here: every conversation is listed. Null for what is not known.
+ */
+function officialPlace(id, ownId, rowsOf) {
+    let topOut = null;
+    let looked = 0;
+    for (const row of rowsOf(id)) {
+        if (looked++ >= 20) break;
+        if (["", "0", String(ownId)].includes(String(row.senderId ?? ""))) continue;
+        topOut = parseRawData(row.raw_data).topOut ?? null;
+        break;
+    }
+    return { groupMsg: officialGroupMsg(id), topOut };
 }
 
 /**
@@ -274,7 +336,7 @@ export function conversationFields(threads, { ownId, blocked = null, marks = fal
             read,
             fields: {
                 ...conversationDetails(t, { ownId, read, rowsOf, blocked, mentionOf }),
-                ...(marks && listMarks(t, { ownId, read, api, state: states.get(id) ?? null, mentionOf })),
+                ...(marks && listMarks(t, { ownId, read, api, state: states.get(id) ?? null, mentionOf, rowsOf })),
             },
         };
     });

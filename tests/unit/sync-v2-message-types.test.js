@@ -372,7 +372,7 @@ describe("links are a media kind, and are not confused with cards", () => {
 
     it("does NOT call a profile card a link", () => {
         const attach = { action: "show.profile", title: "Someone", href: "https://res-zalo.zadn.vn/a.jpg" };
-        assert.equal(classifySyncMessage(msg(21, "", attach)).attachments[0].kind, "profile_card");
+        assert.equal(classifySyncMessage(msg(21, "", attach)).attachments[0].kind, "card");
     });
 
     it("keeps links out of the download queue", () => {

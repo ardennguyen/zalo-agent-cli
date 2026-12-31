@@ -83,15 +83,20 @@ export function runSelf(args, { env = process.env, input = null } = {}) {
  * SIGINT is the Ctrl+C the commands stop cleanly on (a re-run resumes).
  *
  * @param {string[]} args
- * @param {{env?: NodeJS.ProcessEnv}} [o]
- * @returns {{done: Promise<{code: number, stdout: string, stderr: string}>, cancel: () => void}}
+ * @param {{env?: NodeJS.ProcessEnv, onProgress?: (event: object) => void, input?: string}} [o] - `input`: its standard
+ *   input
+ * @returns {{done: Promise<{code: number, stdout: string, stderr: string}>, cancel: (signal?: string) => void}}
  */
-export function startSelf(args, { env = process.env, onProgress = null } = {}) {
+export function startSelf(args, { env = process.env, onProgress = null, input = null } = {}) {
     const child = spawn(process.execPath, [process.argv[1], ...args], {
         env: { ...env, ZALO_JSON_MODE: "1", ...(onProgress ? { ZALO_JOB_PROGRESS: "1" } : {}) },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [input === null ? "ignore" : "pipe", "pipe", "pipe"],
         windowsHide: true,
     });
+    if (input !== null) {
+        child.stdin.on("error", () => {});
+        child.stdin.end(input);
+    }
     const done = new Promise((resolve) => {
         let stdout = "";
         let stderr = "";
@@ -122,9 +127,9 @@ export function startSelf(args, { env = process.env, onProgress = null } = {}) {
     });
     return {
         done,
-        cancel: () => {
+        cancel: (signal = "SIGINT") => {
             try {
-                child.kill("SIGINT");
+                child.kill(signal);
             } catch {
                 /* gone */
             }

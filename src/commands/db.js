@@ -46,6 +46,7 @@ import { copyDatabase, runReadOnlyQuery } from "../core/db-tools.js";
 import { JOB_PROGRESS_MARK } from "../core/fleet-jobs.js";
 import { countedProgress } from "../core/job-progress.js";
 import { checkMediaPurge } from "../core/media-purge-args.js";
+import { CLEANUP_KINDS, MEDIA_CLEANUP_ROUTE, mediaCleanupHere, zipDir } from "../core/media-cleanup.js";
 import {
     MEDIA_PURGE_ROUTE,
     mediaByDay,
@@ -584,8 +585,116 @@ export function registerDbCommands(program) {
             if (report.stopped) process.exitCode = 130;
         });
 
+    /** One request about the stored media, in the daemon or here; Ctrl+C ends the work after the file it is at. */
+    const askMedia = async (params, { relayed = false } = {}) => {
+        const { ownId } = accountDb();
+        const ends = new AbortController();
+        const interrupt = () => ends.abort();
+        // The fleet controller starts the account: its daemon goes on with the work.
+        const leave = () => ends.abort("leave");
+        process.once("SIGINT", interrupt);
+        process.once("SIGTERM", leave);
+        try {
+            return await mediaCleanupHere(ownId, params, {
+                call: (p) => callViaDaemon(getAccountDir(ownId), MEDIA_CLEANUP_ROUTE, p, { timeoutMs: 60_000 }),
+                mediaRoot: accountStorageConfig(ownId).mediaRoot,
+                signal: ends.signal,
+                said: (answer) => {
+                    if (relayed) process.stderr.write(`${JOB_PROGRESS_MARK}${JSON.stringify(answer)}\n`);
+                },
+            });
+        } catch (e) {
+            const code = e?.name === "KeystoreError" || e?.details ? e.code : undefined;
+            error(e?.message ?? String(e), { code, ...(e?.details ?? {}) });
+            process.exit(1);
+        } finally {
+            process.off("SIGINT", interrupt);
+            process.off("SIGTERM", leave);
+        }
+    };
+
+    const mediaUse = db
+        .command("media-use")
+        .description(
+            "The stored photos, videos, files and voice messages by conversation, kind and age, as last measured",
+        )
+        .option("--measure", "Measure it again now")
+        .action(async (opts) => {
+            const { use } = await askMedia({ action: "use", ...(opts.measure ? { measure: true } : {}) });
+            output(use, program.opts().json, () => {
+                info(use.measuredAt ? `As of ${use.measuredAt}` : "Not measured yet: --measure");
+                for (const c of use.conversations)
+                    for (const [kind, { oldest, byAge }] of Object.entries(c.kinds))
+                        info(
+                            `${c.threadId}  ${kind}: ${byAge[0].items} item(s), ${mib(byAge[0].bytes)}, ` +
+                                `the oldest ${oldest ?? "without a date"}`,
+                        );
+                if (use.hidden) info(`Hidden conversations: ${use.hidden.byAge[0].items} item(s)`);
+            });
+        });
+
+    const CLEANUP_ACTIONS = ["list", "check", "show", "start", "stop", "zip"];
+    const mediaCleanup = db
+        .command("media-cleanup")
+        .description(
+            "Check what deleting a choice of stored media costs, then delete or ZIP exactly that list; messages stay",
+        )
+        .argument("[action]", `${CLEANUP_ACTIONS.join(", ")}`, "list")
+        .argument("[id]", "The check, for show, start, stop and zip")
+        .option("--thread <ids...>", "check: these conversations")
+        .option("--all", "check: every conversation that is not hidden")
+        .option("--except <ids...>", "check: with --all, not these")
+        .option("--kind <kinds...>", `check: ${CLEANUP_KINDS.join(", ")}`)
+        .option("--older-than <days>", "check: only media of messages older than so many days; 0: any age")
+        .option("--what <what>", "start: all, or again (what Zalo or zCloud still has); zip: all, or lost (the rest)")
+        .option("--by <name>", "start: who has it deleted, shown in the messages")
+        .action(async (action, id, opts) => {
+            const jsonMode = program.opts().json;
+            if (action === "request") {
+                // The fleet controller's (src/core/fleet-media.js): the request itself on standard input.
+                if (process.env.ZALO_JOB_PROGRESS !== "1") fail(new Error("request is for the fleet controller"));
+                const chunks = [];
+                for await (const c of process.stdin) chunks.push(c);
+                output(await askMedia(JSON.parse(Buffer.concat(chunks).toString("utf8")), { relayed: true }), true);
+                return;
+            }
+            if (!CLEANUP_ACTIONS.includes(action))
+                fail(new Error(`The action is one of: ${CLEANUP_ACTIONS.join(", ")}`));
+            const answer = await askMedia({
+                action: action === "show" ? "get" : action,
+                ...(action === "check"
+                    ? {
+                          threadIds: opts.thread,
+                          all: opts.all,
+                          exceptThreadIds: opts.except,
+                          kinds: opts.kind,
+                          olderThanDays: /^\d+$/.test(opts.olderThan ?? "") ? Number(opts.olderThan) : NaN,
+                      }
+                    : { id, what: opts.what, by: opts.by }),
+            });
+            const { cleanup } = answer;
+            // Only here: over the controller a part is downloaded, and no path is told.
+            const folder = cleanup?.zip?.parts.length ? { folder: zipDir(accountDb().ownId, cleanup.id) } : {};
+            output(cleanup ? { ...cleanup, ...folder } : answer, jsonMode, () => {
+                const sum = (s) => `${s.items} item(s), ${mib(s.bytes)}`;
+                for (const c of cleanup ? [cleanup] : answer.cleanups) {
+                    info(`${c.id}  ${c.state}  ${c.createdAt}${c.error ? `: ${c.error}` : ""}`);
+                    if (c.totals)
+                        info(
+                            `  frees ${sum(c.totals.free)}: Zalo still has ${sum(c.totals.zalo)}; zCloud ` +
+                                `${sum(c.totals.zcloud)}; lost for good ${sum(c.totals.lost)}`,
+                        );
+                    if (c.totals?.kept.items) info(`  stays, used elsewhere: ${sum(c.totals.kept)}`);
+                    if (c.run) info(`  deleted ${sum(c.run.freed)} for ${c.run.by}; left ${sum(c.run.left)}`);
+                    if (c.zip) info(`  ZIP ${c.zip.state}: ${sum(c.zip.done)} in ${c.zip.parts.length} part(s)`);
+                }
+                if (folder.folder) info(`  in ${folder.folder}`);
+            });
+        });
+
     // They read the local database only: no session needed (src/index.js preAction).
-    for (const cmd of [query, backup, exporter, verify, usage, purge, purgeMedia]) cmd.zaloLocalOnly = true;
+    for (const cmd of [query, backup, exporter, verify, usage, purge, purgeMedia, mediaUse, mediaCleanup])
+        cmd.zaloLocalOnly = true;
     // A purge deletes for good: --yes to run it, --dry-run (its own: it counts) to preview, exit 2 without either.
     guardSubcommand(db, "purge", "db.purge", {
         target: () => ({ ownerId: getActive()?.ownId ?? null }),
@@ -594,6 +703,10 @@ export function registerDbCommands(program) {
     guardSubcommand(db, "purge-media", "db.purgeMedia", {
         target: (opts) => ({ ownerId: getActive()?.ownId ?? null, before: opts.before, maxBytes: opts.maxBytes }),
         ownDryRun: true,
+    });
+    guardSubcommand(db, "media-cleanup", "db.mediaCleanup", {
+        target: (action, id, opts) => ({ ownerId: getActive()?.ownId ?? null, action, id, what: opts.what }),
+        when: (target) => target.action === "start" || target.action === "zip",
     });
     // A decrypted copy is the whole message history in the clear: --yes to write it, --dry-run to preview.
     guardSubcommand(db, "export", "db.exportPlaintext", {

@@ -50,6 +50,7 @@ import {
 } from "../core/fleet-templates.js";
 import { createFleetController } from "../core/fleet-controller.js";
 import { createFleetExports } from "../core/fleet-export.js";
+import { createFleetMedia } from "../core/fleet-media.js";
 import { createAccountUsage } from "../core/fleet-usage.js";
 import { accountsDirOf } from "../core/fleet-account-data.js";
 import {
@@ -980,8 +981,29 @@ export function registerFleetCommands(program) {
                     .map((a) => a.ownId)
                     .filter((id) => leaseHeldHere(id)),
             );
+            // The media use and clean-ups (src/core/fleet-media.js). A child at work on a stopped account ends before the
+            // account starts, whoever starts it.
+            const media = createFleetMedia({
+                relay: (ownId, path, params, o) => callViaDaemon(getAccountDir(ownId), path, params, o),
+                startCli: (args, o) => startSelf(args, o),
+                isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
+                log,
+            });
+            for (const how of ["start", "restart"]) {
+                const run = driver[how].bind(driver);
+                driver[how] = async (ownId, ...rest) => {
+                    await media.release(ownId);
+                    return run(ownId, ...rest);
+                };
+            }
+            media.start(() =>
+                listAccounts()
+                    .map((a) => a.ownId)
+                    .filter((id) => leaseHeldHere(id)),
+            );
             const controller = createFleetController({
                 driver,
+                media,
                 listAccounts: () => listAccounts().map((a) => ({ ownId: a.ownId })),
                 probe: async (ownId) => {
                     const dir = getAccountDir(ownId);

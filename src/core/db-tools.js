@@ -225,7 +225,10 @@ export function stripHiddenThreads(db, threadIds) {
             const cols = db.prepare("SELECT name FROM pragma_table_info(?)").all(t);
             if (cols.some((c) => c.name === "threadId")) db.exec(`DELETE FROM ${quote(t)} WHERE ${inHidden}`);
         }
+        // The clean-ups of stored media name conversations inside their records.
+        for (const t of ["media_cleanups", "media_cleanup_items"]) if (has(t)) db.exec(`DELETE FROM ${t}`);
         if (has("sync_state")) {
+            db.exec("DELETE FROM sync_state WHERE key = 'mediaUse'");
             db.exec(
                 "DELETE FROM sync_state WHERE EXISTS (SELECT 1 FROM temp.hidden_ids h WHERE key LIKE '%:' || h.id)",
             );

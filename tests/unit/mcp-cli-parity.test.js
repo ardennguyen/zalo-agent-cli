@@ -204,6 +204,10 @@ const CLI_ONLY = {
     "db purge":
         "deletes cached data for good under the quota and retention rules: an operator's step, never an agent's",
     "db purge-media": "deletes stored photos and files for good: an operator's or a console's step, never an agent's",
+    "db media-use":
+        "a console's storage page asks for it (the fleet controller's /media-use); an agent has no use for it",
+    "db media-cleanup":
+        "deletes stored photos and files for good, or packs them unencrypted: an operator's or a console's step, never an agent's",
     "profile lost-focus": "a client-presence signal, meaningless for a server",
     listen: "the MCP server is itself the listener (zalo_get_messages, zalo_wait_for_message)",
     "mcp start": "starts the MCP server",

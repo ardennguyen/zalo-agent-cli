@@ -101,6 +101,7 @@ import {
     withDetails,
     withReactions,
 } from "../core/message-extras.js";
+import { mediaCleanedOf } from "../core/media-cleanup.js";
 import { withReceipts } from "../core/message-receipts.js";
 import { findSticker, fullSticker } from "../core/stickers.js";
 import { classifyLiveMessage } from "../zalo/transfer-sync/message-types.js";
@@ -815,6 +816,8 @@ function cachedHistoryRow(m, cloudOwnId = null, details = false, account = { own
         hasAttachment: m.has_attachment ? true : undefined,
         mediaInCloud: cloudOwnId && inCloudIndex(m, cloudOwnId) ? true : undefined,
         mediaCloud: cloudPlaceOf(m, account) ?? undefined,
+        // Its file was cleaned away: when, by whom, and where it can be had again (null: nowhere).
+        mediaCleaned: mediaCleanedOf(m, account.ownId) ?? undefined,
         msgStatus: m.msgStatus ?? undefined,
         replyTo: cachedReplyTo(m),
         // A removed message: `recall` (withdrawn, as Zalo shows "message recalled"), `delete-for-everyone` (by a group's
@@ -3488,6 +3491,8 @@ export function registerTools(
                         msgIds: [String(row?.msgId ?? msgId)],
                         limit: 1,
                         concurrency: 1,
+                        // Opened on purpose: also one that a purge or a clean-up removed.
+                        includePruned: true,
                         mediaRoot: process.env.ZALO_MEDIA_DIR || mediaConfig.downloadDir || undefined,
                     });
                     localPath = getMessageById(msgId)?.localPath || null;

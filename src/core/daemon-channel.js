@@ -111,6 +111,7 @@ export const CHANNEL_ROUTES = new Set([
     "/policy",
     "/purge",
     "/purge-media",
+    "/media-cleanup",
     "/usage",
     "/presence",
     "/session",
@@ -373,6 +374,8 @@ function readJsonBody(req, reply) {
  *   (`POST /purge`), run by this daemon, the account's one writer; the body lives in ./storage-quota.js.
  * @param {(params: {action: "start"|"status"|"cancel"}) => object|Promise<object>} [args.onMediaPurge] - a purge of the
  *   oldest media alone, from `db purge-media` (`POST /purge-media`); the body lives in ./media-purge.js.
+ * @param {(params: {action: string}) => object|Promise<object>} [args.onMediaCleanup] - the media use by conversation,
+ *   and the checks, clean-ups and ZIPs of a choice of it (`POST /media-cleanup`); the body lives in ./media-cleanup.js.
  * @param {(params: {mediaDays?: boolean}) => Promise<object>} [args.onUsage] - the account's storage as its admin API
  *   says it (`POST /usage`: the fleet controller asks, ./fleet-usage.js)
  * @param {(params: {action: "status"|"wake"|"park"|"resume"}) => object|Promise<object>} [args.onPresence] -
@@ -408,6 +411,7 @@ export function startDaemonChannel({
     onPolicy = null,
     onPurge = null,
     onMediaPurge = null,
+    onMediaCleanup = null,
     onUsage = null,
     onPresence = null,
     onSession = null,
@@ -729,6 +733,7 @@ export function startDaemonChannel({
         if (req.url === "/policy") return serveCall(onPolicy, "policy", body, reply);
         if (req.url === "/purge") return serveCall(onPurge, "purge", body, reply);
         if (req.url === "/purge-media") return serveCall(onMediaPurge, "media purge", body, reply);
+        if (req.url === "/media-cleanup") return serveCall(onMediaCleanup, "media clean-up", body, reply);
         if (req.url === "/usage") return serveCall(onUsage, "usage", body, reply);
         if (req.url === "/presence") return serveCall(onPresence, "presence", body, reply);
         if (req.url === "/session") return serveCall(onSession, "session", body, reply);

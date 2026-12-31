@@ -102,6 +102,7 @@ import { createDeliveredReceipts } from "../zalo/receipts.js";
 import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp/mcp-config.js";
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
+import { createMediaCleanup } from "../core/media-cleanup.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
@@ -846,6 +847,14 @@ export function registerListenCommand(program) {
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[listen] ${l}`),
             });
+            // "Manage photos and files" (src/core/media-cleanup.js): what an earlier process left goes on now.
+            const mediaCleanup = createMediaCleanup({
+                ownId: activeAcc.ownId,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[listen] ${l}`),
+            });
+            mediaCleanup.resume();
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
             let daemonPresence = null;
@@ -1689,6 +1698,7 @@ export function registerListenCommand(program) {
                 channel?.stop();
                 policyRuntime.stop();
                 storageJobs.stop();
+                mediaCleanup.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();
@@ -1745,6 +1755,7 @@ export function registerListenCommand(program) {
                     onPurge: async ({ dryRun }) => ({ report: await storageJobs.runNow({ dryRun: dryRun !== false }) }),
                     // `db purge-media`: the oldest stored media alone.
                     onMediaPurge: (p) => mediaPurge.serve(p),
+                    onMediaCleanup: (p) => mediaCleanup.serve(p),
                     // The fleet controller's usage route.
                     onUsage: async (p) => ({ account: await usageNow(p) }),
                     // `presence status|wake|park|resume`, and the fleet controller's relay.

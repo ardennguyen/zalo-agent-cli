@@ -222,6 +222,7 @@ import {
     startStorageJobs,
     startUsageCache,
 } from "../core/storage-quota.js";
+import { createMediaCleanup } from "../core/media-cleanup.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
@@ -1602,6 +1603,16 @@ export function registerMCPCommands(program) {
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[mcp] ${l}`),
             });
+            // "Manage photos and files" (src/core/media-cleanup.js): what an earlier process left goes on now.
+            const mediaCleanup = createMediaCleanup({
+                ownId: activeAcc.ownId,
+                configProblem: storageConfigProblem,
+                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
+                usageCache,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[mcp] ${l}`),
+            });
+            mediaCleanup.resume();
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
             // A park and its wake stay out of the buffer a wait reads (createBufferStateFilter says why).
@@ -2609,6 +2620,7 @@ export function registerMCPCommands(program) {
                 notifier?.destroy();
                 policyRuntime.stop();
                 storageJobs.stop();
+                mediaCleanup.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();
@@ -2837,6 +2849,7 @@ export function registerMCPCommands(program) {
                         }),
                         // `db purge-media`: the oldest stored media alone.
                         onMediaPurge: (p) => mediaPurge.serve(p),
+                        onMediaCleanup: (p) => mediaCleanup.serve(p),
                         // The fleet controller's usage route: what this server's admin API answers.
                         onUsage: async (p) => ({ account: await usageNow(p) }),
                         // `presence status|wake|park|resume`, and the fleet controller's relay.

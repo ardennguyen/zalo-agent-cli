@@ -415,6 +415,23 @@ function openAndUpgrade(dbPath, freeFirst) {
       PRIMARY KEY (threadId, userId)
     ) WITHOUT ROWID;
 
+    -- The checks and clean-ups of stored media (./media-cleanup.js), and the exact list of files each one goes by.
+    CREATE TABLE IF NOT EXISTS media_cleanups (
+      id TEXT PRIMARY KEY,
+      createdAt INTEGER NOT NULL,
+      record TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS media_cleanup_items (
+      cleanupId TEXT,
+      n INTEGER,
+      threadId TEXT,
+      place TEXT,
+      bytes INTEGER NOT NULL,
+      outcome TEXT,
+      item TEXT NOT NULL,
+      PRIMARY KEY (cleanupId, n)
+    ) WITHOUT ROWID;
+
     CREATE INDEX IF NOT EXISTS idx_reactions_msg ON reactions(msgId);
     CREATE INDEX IF NOT EXISTS idx_reactions_msg_user ON reactions(msgId, userId);
     CREATE INDEX IF NOT EXISTS idx_reactions_thread ON reactions(threadId);
@@ -453,6 +470,8 @@ function openAndUpgrade(dbPath, freeFirst) {
     // sync would re-fetch exactly what was just deleted on purpose. This marks
     // the decision so automatic fetches skip it.
     addColumn("messages", "mediaPrunedAt INTEGER");
+    // Who had it cleaned, as the caller named them (./media-cleanup.js); NULL when a rule or a purge removed it.
+    addColumn("messages", "mediaCleanedBy TEXT");
     // When a media download sorted a row's file as gone: past the CDN's window by its age and not in the local zCloud
     // index. Like mediaPrunedAt it keeps the row out of the automatic queue, so a later run spends nothing on it; a
     // run that re-checks (zCloud, every age) still sees it.
@@ -3308,10 +3327,10 @@ export function getDownloadedMediaBefore(before, threadId = null) {
  */
 export const STORED_MEDIA_SQL = Object.freeze({
     oldestFirst:
-        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
+        "SELECT rowid AS r, msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp >= ? " +
         "AND timestamp < ? AND (timestamp > ? OR rowid > ?) ORDER BY timestamp ASC, rowid ASC LIMIT ?",
     newestFirst:
-        "SELECT rowid AS r, msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
+        "SELECT rowid AS r, msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND timestamp > 0 " +
         "AND timestamp <= ? AND (timestamp < ? OR rowid < ?) ORDER BY timestamp DESC, rowid DESC LIMIT ?",
 });
 
@@ -3354,12 +3373,16 @@ export function undatedMediaPaths() {
 /**
  * The messages that have a file and no date.
  *
- * @returns {Array<{msgId: string, timestamp: number|null, localPath: string}>}
+ * @returns {Array<{msgId: string, threadId: string, type: string, timestamp: number|null, localPath: string}>}
  */
 export function undatedMedia() {
     if (!db) throw new Error("Database not initialized");
     const read = (where) =>
-        db.prepare(`SELECT msgId, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`).all();
+        db
+            .prepare(
+                `SELECT msgId, threadId, type, timestamp, localPath FROM messages WHERE localPath IS NOT NULL AND ${where}`,
+            )
+            .all();
     return [...read("timestamp IS NULL"), ...read("timestamp <= 0")];
 }
 
@@ -3441,6 +3464,108 @@ export function clearMediaPointer({ msgId, localPath, before, prunedAt }) {
             )
             .run(prunedAt, String(msgId), localPath, before).changes > 0
     );
+}
+
+/**
+ * {@link clearMediaPointer} for a clean-up a person asked for: the row must be the one that was checked, date and all.
+ *
+ * @param {{msgId: string, localPath: string, timestamp: number|null, at: number, by: string}} o
+ * @returns {boolean} false when the row changed or is gone; nothing was written then
+ */
+export function clearCleanedPointer({ msgId, localPath, timestamp, at, by }) {
+    if (!db) throw new Error("Database not initialized");
+    return (
+        db
+            .prepare(
+                "UPDATE messages SET localPath = NULL, mediaPrunedAt = ?, mediaCleanedBy = ? " +
+                    "WHERE msgId = ? AND localPath = ? AND timestamp IS ?",
+            )
+            .run(at, by, String(msgId), localPath, timestamp).changes > 0
+    );
+}
+
+/** One media clean-up's record, or null. */
+export function getMediaCleanup(id) {
+    if (!db) throw new Error("Database not initialized");
+    const row = db.prepare("SELECT record FROM media_cleanups WHERE id = ?").get(String(id));
+    return row ? JSON.parse(row.record) : null;
+}
+
+/** Store a media clean-up's record (`id` and `createdAt` with it). */
+export function putMediaCleanup(record) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("INSERT OR REPLACE INTO media_cleanups (id, createdAt, record) VALUES (?, ?, ?)").run(
+        record.id,
+        record.createdAt,
+        JSON.stringify(record),
+    );
+}
+
+/** The records of the media clean-ups, newest first. */
+export function listMediaCleanups() {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT record FROM media_cleanups ORDER BY createdAt DESC, id")
+        .all()
+        .map((r) => JSON.parse(r.record));
+}
+
+export function dropMediaCleanup(id) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("DELETE FROM media_cleanups WHERE id = ?").run(String(id));
+}
+
+/**
+ * Add files to a clean-up's list.
+ *
+ * @param {string} id
+ * @param {Array<{n: number, threadId: string, place: string, bytes: number, item: object}>} items
+ */
+export function addCleanupItems(id, items) {
+    if (!db) throw new Error("Database not initialized");
+    const put = db.prepare(
+        "INSERT INTO media_cleanup_items (cleanupId, n, threadId, place, bytes, item) VALUES (?, ?, ?, ?, ?, ?)",
+    );
+    db.transaction(() => {
+        for (const i of items) put.run(String(id), i.n, i.threadId, i.place, i.bytes, JSON.stringify(i.item));
+    })();
+}
+
+/** A page of a clean-up's list, in its order: `{n, threadId, place, bytes, outcome, item}`. */
+export function cleanupItems(id, { after = 0, limit }) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare("SELECT * FROM media_cleanup_items WHERE cleanupId = ? AND n > ? ORDER BY n LIMIT ?")
+        .all(String(id), after, limit)
+        .map((r) => ({ ...r, item: JSON.parse(r.item) }));
+}
+
+/** What became of one file of the list; null: to be tried again. */
+export function settleCleanupItem(id, n, outcome) {
+    if (!db) throw new Error("Database not initialized");
+    db.prepare("UPDATE media_cleanup_items SET outcome = ? WHERE cleanupId = ? AND n = ?").run(outcome, String(id), n);
+}
+
+/** Items and bytes of a clean-up's list by place and outcome. */
+export function cleanupItemSums(id) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "SELECT place, outcome, COUNT(*) AS items, SUM(bytes) AS bytes FROM media_cleanup_items " +
+                "WHERE cleanupId = ? GROUP BY place, outcome",
+        )
+        .all(String(id));
+}
+
+/** Delete at most `limit` entries of a clean-up's list; how many went. */
+export function dropCleanupItems(id, limit) {
+    if (!db) throw new Error("Database not initialized");
+    return db
+        .prepare(
+            "DELETE FROM media_cleanup_items WHERE cleanupId = ? AND n IN " +
+                "(SELECT n FROM media_cleanup_items WHERE cleanupId = ? ORDER BY n LIMIT ?)",
+        )
+        .run(String(id), String(id), limit).changes;
 }
 
 /**
@@ -4038,6 +4163,7 @@ export function forgetThread(threadId) {
         db.prepare("DELETE FROM receipts WHERE threadId = ?").run(id);
         db.prepare("DELETE FROM starred_messages WHERE threadId = ?").run(id);
         db.prepare("DELETE FROM sends_once WHERE threadId = ?").run(id);
+        db.prepare("DELETE FROM media_cleanup_items WHERE threadId = ?").run(id);
         run("threads", "DELETE FROM threads WHERE threadId = ?");
     })();
     return counts;
@@ -4071,7 +4197,9 @@ export function clearMessageLocalPath(msgId, prunedAt = null, localPath = null) 
 export function setMessageLocalPath(msgId, localPath) {
     if (!db) throw new Error("Database not initialized");
     return db
-        .prepare("UPDATE messages SET localPath = ?, mediaPrunedAt = NULL, mediaGoneAt = NULL WHERE msgId = ?")
+        .prepare(
+            "UPDATE messages SET localPath = ?, mediaPrunedAt = NULL, mediaCleanedBy = NULL, mediaGoneAt = NULL WHERE msgId = ?",
+        )
         .run(localPath, String(msgId));
 }
 

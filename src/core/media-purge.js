@@ -62,7 +62,7 @@ const ABANDONED_MS = 60_000;
 const ENDED_KEPT = 20;
 
 /** A path as a small number: a set of every media path of a large account stays a few MB. */
-const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0, 6);
+export const pathKey = (p) => createHash("md5").update(String(p)).digest().readUIntBE(0, 6);
 
 /** The name of a message's extra file (./sync-v2/media.js `destPath`): its time, the end of its id, its number. */
 const EXTRA_NAME = /^(?:\d{4}-\d\d-\d\d-\d\d-\d\d|unknown)_.{1,10}_([1-9]\d*)_/;
@@ -108,7 +108,7 @@ export async function extraFiles(dir, ownId, pause = yieldLoop) {
 }
 
 /** {@link extraFiles} of a main file's message, each folder read once. */
-function extrasFinder(ownId, pause) {
+export function extrasFinder(ownId, pause) {
     const folders = new Map();
     return async (row) => {
         const dir = dirname(row.localPath);
@@ -192,7 +192,7 @@ export function createUsageAnswer({ ownId, mediaRoot, config = null }) {
  * How the dated rows use the files, by {@link pathKey}: `uses`, how many rows point at each file that more than one row
  * points at, and `all`, every file a row points at.
  */
-async function sharedFiles(db, { pause, stopped }) {
+export async function sharedFiles(db, { pause, stopped }) {
     const seen = new Set();
     const uses = new Map();
     let below = null;
@@ -208,6 +208,94 @@ async function sharedFiles(db, { pause, stopped }) {
         await pause();
     }
     return { uses, all: seen };
+}
+
+/**
+ * What removes a stored file for every purge and clean-up here, one file at a time: the file with its messages' extra files, and the
+ * pointers of the rows, all of it or none.
+ *
+ * @param {object} args
+ * @param {string} args.ownId
+ * @param {object} args.db - the db module's functions
+ * @param {boolean} [args.dryRun]
+ * @param {number} args.last - `mediaPointersAfter().last` from before `all` was read: later messages are looked at here
+ * @param {Set<number>} args.all - {@link sharedFiles}: every file a dated row points at
+ * @param {Array<{msgId: string, localPath: string}>} args.undated - the rows without a date
+ * @param {object|null} [args.usageCache] - the daemon's usage figure, moved as files go
+ * @returns {{remove: (file: string, rows: Array<{msgId: string}>, extras: string[], how: {clear: (row: object) => boolean,
+ *   reserve?: (bytes: number) => void, same?: (st: object|null) => boolean, settle?: (gone: "removed"|"missing") => void})
+ *   => {outcome: "removed"|"missing"|"used"|"changed"|"foreign"|"failed", files: number, bytes: number}}} `clear`: clears
+ *   one row's pointer, false when the row is another by now; `reserve`: told the bytes first, and may throw; `same`:
+ *   whether the file (null: it is gone) is the one that was meant; `settle`: written with the pointers
+ */
+export function createFileRemover({ ownId, db, dryRun = false, last, all, undated, usageCache = null }) {
+    // path key -> the messages that point at it and are not in `all`: those without a date, and those stored since
+    const besides = new Map();
+    const note = (r) => besides.set(pathKey(r.localPath), [...(besides.get(pathKey(r.localPath)) ?? []), r.msgId]);
+    undated.forEach(note);
+
+    /** Whether a message other than `rows` uses the file that the caller did not count. */
+    const usedBesides = (file, rows) => {
+        const since = db.mediaPointersAfter(last);
+        last = since.last;
+        since.rows.forEach(note);
+        return (besides.get(pathKey(file)) ?? []).some((id) => !rows.some((r) => r.msgId === id));
+    };
+
+    const remove = (file, rows, extras, { clear, reserve = () => {}, same = () => true, settle = () => {} }) => {
+        const done = { outcome: "removed", files: 0, bytes: 0 };
+        const end = (outcome) => ({ ...done, outcome });
+        let st = null;
+        try {
+            st = lstatSync(file);
+            if (!st.isFile() || anothersFile(file, ownId)) return end("foreign");
+        } catch (e) {
+            if (e.code !== "ENOENT") return end("failed");
+            st = null;
+        }
+        const gone = (bytes) => {
+            done.files++;
+            done.bytes += bytes;
+            if (!dryRun) usageCache?.adjust("media", -bytes);
+        };
+        const drop = () => {
+            // The extra files first: while the main one is there, its row leads the next run to what is left.
+            for (const x of extras) {
+                if (all.has(pathKey(x)) || usedBesides(x, [])) continue;
+                const xst = lstatSync(x, { throwIfNoEntry: false });
+                if (!xst?.isFile()) continue;
+                if (!dryRun) rmSync(x, { force: true });
+                gone(xst.size);
+            }
+            if (!dryRun) rmSync(file, { force: true });
+            if (st) gone(st.size);
+        };
+        const outcome = st ? "removed" : "missing";
+        if (dryRun) {
+            if (usedBesides(file, rows)) return end("used");
+            drop();
+            return end(outcome);
+        }
+        reserve(
+            extras.reduce((sum, x) => sum + (lstatSync(x, { throwIfNoEntry: false })?.size ?? 0), st ? st.size : 0),
+        );
+        let keep = null;
+        try {
+            db.runInTransaction(() => {
+                // The first write takes the database's one write lock: no other connection adds a use after the check.
+                if (!rows.every((r) => clear(r))) keep = "changed";
+                else if (usedBesides(file, rows)) keep = "used";
+                else if (!same(st)) keep = "changed";
+                if (keep) throw new Error("in use");
+                settle(outcome);
+                drop();
+            });
+        } catch {
+            return end(keep ?? "failed");
+        }
+        return end(outcome);
+    };
+    return { remove };
 }
 
 /**
@@ -270,85 +358,30 @@ export async function purgeOldestMedia({
     const freed = () => out.bytes + (resume?.uncounted ?? 0);
     const progress = () => ({ done: Math.min(freed(), maxBytes), total: maxBytes });
     // Read before the rows are counted: a message stored from here on is looked at again before each removal.
-    let { last } = db.mediaPointersAfter();
+    const { last } = db.mediaPointersAfter();
     const { uses, all } = await sharedFiles(db, { pause, stopped });
-    const undated = new Set(db.undatedMediaPaths().map(pathKey));
-    const arrived = new Map(); // path key -> the messages stored since the start that point at it
+    const undated = db.undatedMedia();
     const extrasOf = extrasFinder(ownId, pause);
     // Only when something can be proven are the files walked twice.
     const inCloud = cloudProof(ownId, { db, now });
     const tried = new Set(); // path key -> settled while the files in the cloud were taken
     const waiting = new Map(); // path key -> the older rows of a shared file, until its newest one is reached
 
-    /** Whether a message this purge does not count uses the file: one without a date, or one stored since the start. */
-    const usedBesides = (file, rows) => {
-        const since = db.mediaPointersAfter(last);
-        last = since.last;
-        for (const r of since.rows) {
-            const k = pathKey(r.localPath);
-            arrived.set(k, [...(arrived.get(k) ?? []), r.msgId]);
-        }
-        const k = pathKey(file);
-        return undated.has(k) || (arrived.get(k) ?? []).some((id) => !rows.some((r) => r.msgId === id));
-    };
+    const remover = createFileRemover({ ownId, db, dryRun, last, all, undated, usageCache });
 
     /** Remove one file with its messages' extra files, and clear the rows that point at it: all of it or none. */
     const remove = (file, rows, extras) => {
-        let size = null;
-        try {
-            const st = lstatSync(file);
-            if (!st.isFile() || anothersFile(file, ownId)) {
-                out.kept++;
-                return;
-            }
-            size = st.size;
-        } catch (e) {
-            if (e.code !== "ENOENT") {
-                out.failed++;
-                return;
-            }
-        }
-        const gone = (bytes) => {
-            out.files++;
-            out.bytes += bytes;
-            if (!dryRun) usageCache?.adjust("media", -bytes);
-        };
-        const drop = () => {
-            // The extra files first: while the main one is there, its row leads the next run to what is left.
-            for (const x of extras) {
-                if (all.has(pathKey(x)) || usedBesides(x, [])) continue;
-                const st = lstatSync(x, { throwIfNoEntry: false });
-                if (!st?.isFile()) continue;
-                if (!dryRun) rmSync(x, { force: true });
-                gone(st.size);
-            }
-            if (!dryRun) rmSync(file, { force: true });
-            if (size !== null) gone(size);
-            else out.missing++;
-        };
-        if (dryRun) {
-            if (usedBesides(file, rows)) out.kept++;
-            else drop();
-            return;
-        }
-        const next = extras.reduce((sum, x) => sum + (lstatSync(x, { throwIfNoEntry: false })?.size ?? 0), size ?? 0);
-        // Outside the try: a purge that cannot be recorded ends here, before the file goes.
-        reserve(out, next);
-        let keep = false;
-        try {
-            db.runInTransaction(() => {
-                // The first write takes the database's one write lock: no other connection adds a use after the check.
-                const same = rows.every((r) =>
-                    db.clearMediaPointer({ msgId: r.msgId, localPath: file, before: beforeMs, prunedAt: now }),
-                );
-                keep = !same || usedBesides(file, rows);
-                if (keep) throw new Error("in use");
-                drop();
-            });
-        } catch {
-            if (keep) out.kept++;
-            else out.failed++;
-        }
+        const r = remover.remove(file, rows, extras, {
+            clear: (row) =>
+                db.clearMediaPointer({ msgId: row.msgId, localPath: file, before: beforeMs, prunedAt: now }),
+            // A purge that cannot be recorded ends here, before the file goes.
+            reserve: (next) => reserve(out, next),
+        });
+        out.files += r.files;
+        out.bytes += r.bytes;
+        if (r.outcome === "missing") out.missing++;
+        if (r.outcome === "failed") out.failed++;
+        if (["used", "changed", "foreign"].includes(r.outcome)) out.kept++;
     };
 
     let after = null;

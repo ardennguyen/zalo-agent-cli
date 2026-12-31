@@ -27,6 +27,7 @@ import {
     getMessagesInRange,
     getAllMessagesInRange,
     getMessageById,
+    getThreadsOfMessages,
     getBoardThreadsOf,
     getMessageForAction,
     getDisplayName,
@@ -182,7 +183,7 @@ import {
 } from "../core/group-admin.js";
 import { NO_WORK_MESSAGE, NO_WORK_POWER, modeUnderPowers, powersInEffect } from "../core/agent-powers.js";
 import { gateMcp, removedLabels } from "../core/confirm-guard.js";
-import { createLabel, deleteLabel, renameLabel, setLabelConversations } from "../core/label-edit.js";
+import { createLabel, deleteLabel, keepUnseen, renameLabel, setLabelConversations } from "../core/label-edit.js";
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
@@ -232,6 +233,7 @@ import {
 import { actionTool, confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { leaseMiddleware, presenceMiddleware } from "./tool-presence.js";
 import { createToolLayer } from "./tool-layer.js";
+import { callLookupMiddleware, callLookups } from "./call-lookup.js";
 import { structuredResultMiddleware, toolMetaMiddleware } from "./tool-meta.js";
 import { wantsTask } from "./server-extensions.js";
 import { allowUnknownInput, knownIdsMiddleware } from "./known-id-guard.js";
@@ -247,7 +249,10 @@ import {
 } from "./routed-threads.js";
 import {
     hiddenReadsMiddleware,
+    keepHiddenSearches,
+    labelsLeftOut,
     listedReminderThreads,
+    noteLabelsLeftOut,
     noteReminders,
     ownConversationMiddleware,
 } from "./own-conversation.js";
@@ -1306,15 +1311,14 @@ export function registerTools(
         const m = cached(() => getThreadNamesOf(ids)) ?? new Map();
         return new Map([...m].filter(([id, v]) => v.name && v.name !== id).map(([id, v]) => [id, v.name]));
     };
-    const look = {
-        messageThread: (msgId) => cached(() => getMessageById(String(msgId))?.threadId ?? null),
-        pollThreads: (pollId) => cached(() => getBoardThreadsOf("poll", pollId)) ?? [],
-        noteThreads: (noteId) => cached(() => getBoardThreadsOf("note", noteId)) ?? [],
-        reminderThreads: (reminderId) => {
-            const stored = cached(() => getBoardThreadsOf("reminder", reminderId)) ?? [];
-            return stored.length ? stored : listedReminderThreads(ownIdOf(api) ?? null, reminderId);
+    const look = callLookups({
+        messageThreads: (msgIds) => cached(() => getThreadsOfMessages(msgIds)) ?? new Map(),
+        boardThreads: (kind, itemId) => {
+            const stored = cached(() => getBoardThreadsOf(kind, itemId)) ?? [];
+            if (stored.length || kind !== "reminder") return stored;
+            return listedReminderThreads(ownIdOf(api) ?? null, itemId);
         },
-    };
+    });
     /**
      * The refusal of one tool call by the Behaviour rules, or null (src/mcp/routed-threads.js accessRefusal). The send
      * tools are checked by trackAgentSend, for the conversation they send to.
@@ -1783,10 +1787,11 @@ export function registerTools(
         },
     });
 
-    // The one tool layer (./tool-layer.js), outermost first: the ids in one form, the Zalo Bot conversations, the fleet lease (before
-    // presence, so a tool whose lease ended wakes nothing), the daemon's presence, the caller's access and agent
-    // presence, hidden chats left out of the reads (./own-conversation.js), the per-account id check, and the
-    // conversation of what the call names closest to the tool.
+    // The one tool layer (./tool-layer.js), outermost first: the ids in one form, one lookup of what the call names
+    // (./call-lookup.js), the Zalo Bot conversations, the fleet lease (before presence, so a tool whose lease ended
+    // wakes nothing), the daemon's presence, the caller's access and agent presence, hidden chats left out of the
+    // reads (./own-conversation.js), the per-account id check, and the conversation of what the call names closest to
+    // the tool.
     // The hints and result shapes (./tool-meta.js) come first; a stand-in server (tests) gets no result shape, as it
     // validates nothing.
     const realServer = typeof server?.server?.setRequestHandler === "function";
@@ -1795,11 +1800,18 @@ export function registerTools(
         loopWorkMiddleware(),
         realServer ? structuredResultMiddleware() : null,
         toolMetaMiddleware({ outputSchemas: realServer }),
+        callLookupMiddleware(),
         botThreads,
         leaseMiddleware(),
         presenceMiddleware(extras?.presence ?? null),
         callAccess,
-        hiddenReadsMiddleware({ look, err, isHidden: isHiddenThread, hiddenText: HIDDEN_THREAD }),
+        hiddenReadsMiddleware({
+            look,
+            err,
+            isHidden: isHiddenThread,
+            anyHidden: () => hiddenIds().length > 0,
+            hiddenText: HIDDEN_THREAD,
+        }),
         knownIds,
         ownConversationMiddleware({ look, err, selfIds: () => [ownIdOf(api), ...send2meIds()] }),
         uploadWatchMiddleware(),
@@ -3387,7 +3399,7 @@ export function registerTools(
                 // fallback for a thread id.
                 let row = null;
                 try {
-                    row = getMessageForAction(msgId);
+                    row = readTogether(() => getMessageForAction(msgId));
                 } catch (e) {
                     if (e?.code === "ROW_MAC") return err(e.message);
                     console.error("[mcp-tools] cache unavailable:", e.message);
@@ -3674,8 +3686,8 @@ export function registerTools(
                 // and like it, settled before the api is touched: a message
                 // with no known cliMsgId is refused without a request.
                 const ids = msgIds ? [...new Set(msgIds)] : [msgId];
-                const targets = ids.map((id) =>
-                    reactionCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT }),
+                const targets = readTogether(() =>
+                    ids.map((id) => reactionCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT })),
                 );
                 const unknown = targets.find((t) => t.error);
                 if (unknown) {
@@ -3757,19 +3769,17 @@ export function registerTools(
             };
             try {
                 // `msg undo`'s own resolution: the caller's id, else the cache's.
-                const targets = ids.map((id) =>
-                    recallCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT }),
-                );
+                const [targets, sentAt] = readTogether(() => [
+                    ids.map((id) => recallCliMsgId({ msgId: id, threadId, cliMsgId }, { passItAs: CLI_MSG_ID_HINT })),
+                    ids.map((id) => cachedSentAt(threadId, id)),
+                ]);
                 const unknown = targets.findIndex((t) => t.error);
                 if (unknown >= 0) {
                     const why = `${msgIds ? `Message ${ids[unknown]}: ` : ""}${targets[unknown].error}`;
                     console.error("[mcp-tools] zalo_undo refused:", why);
                     return err(why);
                 }
-                assertRecall(
-                    api,
-                    ids.map((id) => cachedSentAt(threadId, id)),
-                );
+                assertRecall(api, sentAt);
                 const held = await gate(
                     "msg.undo",
                     msgIds ? { msgIds: ids, threadId } : { msgId, threadId, cliMsgId: targets[0].cliMsgId },
@@ -5224,6 +5234,9 @@ export function registerTools(
         },
     );
 
+    /** A conversation the label list does not show, or did not when it was read. */
+    const unseenOnLabels = (c) => isHiddenThread(c) || labelsLeftOut(ownIdOf(api) ?? null, c);
+
     // --- zalo_label ---
     tools.registerTool(
         "zalo_label",
@@ -5282,6 +5295,7 @@ export function registerTools(
             try {
                 if (action === "list") {
                     const res = await api.getLabels();
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, res?.labelData, isHiddenThread);
                     return ok({
                         action: "list",
                         labelData: Array.isArray(res?.labelData) ? res.labelData : [],
@@ -5311,6 +5325,7 @@ export function registerTools(
                         return ok({ action: "rename", success: true, ...renamed });
                     }
                     const done = await deleteLabel(api, ref, {
+                        isUnseen: isHiddenThread,
                         guard: (found, conversations) =>
                             gate(
                                 "label.delete",
@@ -5328,7 +5343,8 @@ export function registerTools(
                         return err("labelData (array) and version (number) are required for action='update'.");
                     }
                     // Only a label dropped from the list is asked about; knowing which takes the current list.
-                    const removed = removedLabels((await api.getLabels())?.labelData, labelData);
+                    const current = (await api.getLabels())?.labelData;
+                    const removed = removedLabels(current, labelData);
                     const held = await gate(
                         "label.update",
                         { removedLabels: removed, version: Number(version) },
@@ -5337,10 +5353,12 @@ export function registerTools(
                         { applies: removed.length > 0 },
                     );
                     if (held) return held;
+                    // The list left out the account's hidden chats: a label that stays keeps them.
                     const updated = await api.updateLabels({
-                        labelData,
+                        labelData: keepUnseen(current, labelData, unseenOnLabels),
                         version: Number(version),
                     });
+                    noteLabelsLeftOut(ownIdOf(api) ?? null, updated?.labelData, isHiddenThread);
                     return ok({
                         action: "update",
                         success: true,
@@ -5900,7 +5918,14 @@ export function registerTools(
                 if (held) return held;
             }
             try {
-                const data = await callWrite(api, name, args || {}, { dryRun: dryRun === true });
+                let sent = args || {};
+                // The search history is written whole, and its list left out the account's hidden chats.
+                if (name === "recent-search-update" && !dryRun && hiddenIds().length > 0) {
+                    const { data: now } = await callReadAll(api, "recent-searches", {});
+                    const typeOf = (id) => resolveThreadType(id);
+                    sent = { ...sent, listRecent: keepHiddenSearches(now, sent.listRecent, isHiddenThread, typeOf) };
+                }
+                const data = await callWrite(api, name, sent, { dryRun: dryRun === true });
                 return ok(dryRun ? data : { name, data: data ?? null });
             } catch (e) {
                 if (e instanceof ReadUsageError) return err(e.message);

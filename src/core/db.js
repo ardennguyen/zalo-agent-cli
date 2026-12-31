@@ -2043,6 +2043,20 @@ export function getMessageById(msgId) {
 }
 
 /**
+ * The conversations of some messages, in one statement and without reading the rows' content.
+ *
+ * @param {Array<string|number>} msgIds
+ * @returns {Map<string, string>} msgId -> threadId, for the messages known here
+ */
+export function getThreadsOfMessages(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const rows = db
+        .prepare("SELECT msgId, threadId FROM messages WHERE msgId IN (SELECT value FROM json_each(?))")
+        .all(idList(msgIds));
+    return new Map(rows.filter((r) => r.threadId).map((r) => [String(r.msgId), String(r.threadId)]));
+}
+
+/**
  * Fill in `text_norm` for the rows that have a `text` and no fold yet (rows written before the column existed).
  *
  * One way only: the fold comes from `text` and never from `raw_data`, and a row that already has one is not

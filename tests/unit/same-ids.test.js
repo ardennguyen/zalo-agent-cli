@@ -130,6 +130,18 @@ describe("the ids of a call", () => {
             );
     });
 
+    it("an element may carry what the list it comes from gives with it", () => {
+        const topics = [{ topicId: "g5", type: 1, title: "x", params: { a: 1 }, createTime: 5 }];
+        assert.deepEqual(sameIds("zalo_write", { name: "pin-reorder", args: { topics } }).args.topics, topics);
+        assert.throws(
+            () => sameIds("zalo_write", { name: "pin-reorder", args: { topics: [{ title: "x" }] } }),
+            IdError,
+        );
+        const items = [{ id: "1001", msgId: "5", type: 1, isGroup: true }];
+        assert.deepEqual(sameIds("zalo_read", { name: "last-messages", args: { items } }).args.items, items);
+        assert.deepEqual(readThreadIds({ items }), ["1001"]);
+    });
+
     it("the people and conversations of the calls that name them in their own way", () => {
         for (const [name, args] of [
             ["noise-ids", { ids: ["1001"] }],

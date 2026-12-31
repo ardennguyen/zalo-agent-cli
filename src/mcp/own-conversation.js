@@ -5,7 +5,7 @@
  * account's hidden chats is answered as the history of it is. The lists that go across conversations leave hidden
  * chats out. What a caller may do in a conversation at all is decided before (./routed-threads.js).
  */
-import { conversationKey } from "../core/same-ids.js";
+import { conversationKey, rawPeople } from "../core/same-ids.js";
 import { ROUTED_THREADS, UNCHECKED_TOOLS, toolNeed } from "./routed-threads.js";
 
 const given = (v) => v !== undefined && v !== null && String(v).trim() !== "";
@@ -42,6 +42,9 @@ export const listedReminderThreads = (account, reminderId) => {
     return t === undefined ? [] : [t];
 };
 
+/** A conversation still stored under the phone's own id for it: which one it is at Zalo is not known here. */
+const UNMATCHED = /^(oneone|group)\//;
+
 /** The kind of board item a zalo_note call names by `noteId`. */
 const itemKind = (a) => (a.kind === "poll" || a.kind === "reminder" ? a.kind : "note");
 
@@ -56,7 +59,8 @@ const itemKind = (a) => (a.kind === "poll" || a.kind === "reminder" ? a.kind : "
 export function ownConversations(tool, a, look) {
     const board = { poll: look.pollThreads, reminder: look.reminderThreads, note: look.noteThreads };
     const out = [];
-    const add = (field, id, threads) => out.push({ field, id: String(id), threads: threads.filter(given).map(String) });
+    const add = (field, id, threads) =>
+        out.push({ field, id: String(id), threads: threads.filter((t) => given(t) && !UNMATCHED.test(t)).map(String) });
     for (const field of ["msgId", "quoteMsgId"])
         if (given(a[field])) add(field, a[field], [look.messageThread(a[field])]);
     if (Array.isArray(a.msgIds)) for (const m of a.msgIds) if (given(m)) add("msgIds", m, [look.messageThread(m)]);
@@ -86,14 +90,6 @@ function withoutHiddenEntries(value, isHidden) {
     );
 }
 
-/** What a reply that lists conversations leaves out, by tool; null: it lists none, or does so itself. */
-function listFilter(tool, a) {
-    if (tool === "zalo_read" && LISTING_READS.has(a.name)) return (body) => ["data", body.data];
-    if (tool === "zalo_conversation" && a.action === "auto_delete_status") return (body) => ["data", body.data];
-    if (tool === "zalo_label" && a.action === "list") return (body) => ["labelData", body.labelData];
-    return null;
-}
-
 /** A label is no conversation, whatever its id: only what it lists is looked at. */
 const withoutHiddenLabels = (labels, isHidden) =>
     Array.isArray(labels)
@@ -104,11 +100,105 @@ const withoutHiddenLabels = (labels, isHidden) =>
           )
         : labels;
 
+/** Zalo's own answer to a label change, which may be the whole list. */
+const withoutHiddenLabelAnswer = (answer, isHidden) =>
+    Array.isArray(answer?.labelData)
+        ? { ...answer, labelData: withoutHiddenLabels(answer.labelData, isHidden) }
+        : answer;
+
 /** An upload that went to a hidden chat, without where it went. */
 const withoutHiddenUploads = (files, isHidden) =>
     Array.isArray(files)
         ? files.map((f) => (f?.sent?.threadId && isHidden(f.sent.threadId) ? { ...f, sent: { at: f.sent.at } } : f))
         : files;
+
+/** By account: the conversations its label lists left out here, until one shows them. */
+const leftOut = new Map();
+
+/**
+ * Remember which conversations a label list leaves out: a caller that writes the list back does not know them, also
+ * when their chat stopped being hidden in between.
+ *
+ * @param {string|null} account
+ * @param {object[]|undefined} labels - as Zalo gave them
+ * @param {(conversation: string) => boolean} isHidden
+ */
+export function noteLabelsLeftOut(account, labels, isHidden) {
+    if (!Array.isArray(labels)) return;
+    const out = leftOut.get(account) ?? new Set();
+    for (const c of labels.flatMap((l) => (Array.isArray(l?.conversations) ? l.conversations.map(String) : [])))
+        if (isHidden(c)) out.add(c);
+        else out.delete(c);
+    leftOut.set(account, out);
+}
+
+/**
+ * Whether the last label list left a conversation out.
+ *
+ * @param {string|null} account
+ * @param {string} conversation - as a label names it
+ * @returns {boolean}
+ */
+export const labelsLeftOut = (account, conversation) => leftOut.get(account)?.has(String(conversation)) === true;
+
+/** What a reply that lists conversations leaves out: by field, how; null: it lists none, or does so itself. */
+function listFilter(tool, a) {
+    if (tool === "zalo_read" && LISTING_READS.has(a.name)) return { data: withoutHiddenEntries };
+    if (tool === "zalo_write" && a.name === "recent-search-update") return { data: withoutHiddenEntries };
+    if (tool === "zalo_write" && /^label-/.test(a.name ?? "")) return { data: withoutHiddenLabelAnswer };
+    if (tool === "zalo_conversation" && a.action === "auto_delete_status") return { data: withoutHiddenEntries };
+    if (tool === "zalo_file" && a.action === "list") return { files: withoutHiddenUploads };
+    if (tool === "zalo_label")
+        return {
+            labelData: withoutHiddenLabels,
+            conversations: withoutHiddenEntries,
+            result: withoutHiddenLabelAnswer,
+        };
+    return null;
+}
+
+/**
+ * The search history to be written, with the hidden chats Zalo's current one has and its reader was not shown.
+ *
+ * @param {unknown} current - the reply of `recent-searches`
+ * @param {Array<object>|string} wanted - `listRecent` as asked for
+ * @param {(threadId: string) => boolean} isHidden
+ * @param {(threadId: string) => number} typeOf - 0 a person, 1 a group, for an entry that does not say
+ * @returns {Array<object>}
+ */
+export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
+    const asked = typeof wanted === "string" ? JSON.parse(wanted) : wanted;
+    const out = Array.isArray(asked) ? [...asked] : [asked];
+    const there = new Set(out.map((x) => conversationKey(x?.id ?? x?.userId)));
+    const keep = (id, entry) => {
+        const key = conversationKey(id);
+        if (there.has(key)) return;
+        there.add(key);
+        const says = Number(entry?.type) >= 0 || entry?.isGroup !== undefined;
+        out.push({ ...entry, id: key, ...(!says && { type: typeOf(key) }) });
+    };
+    const hidden = (v) => (typeof v === "string" || typeof v === "number") && isHidden(v);
+    const walk = (value) => {
+        if (!value || typeof value !== "object") return;
+        for (const [k, v] of Object.entries(value)) {
+            const object = v && typeof v === "object" && !Array.isArray(v);
+            const field = object ? ENTRY_IDS.find((f) => hidden(v[f])) : undefined;
+            if (field) keep(v[field], v);
+            else if (Array.isArray(value) && hidden(v)) keep(v, {});
+            else if (!Array.isArray(value) && hidden(k)) keep(k, object ? v : {});
+            else walk(v);
+        }
+    };
+    walk(current);
+    return out;
+}
+
+/** The arguments of a `mini-profiles` read without the people of hidden chats: they are not found. */
+function withoutHiddenPeople(args, isHidden) {
+    const ids = rawPeople({ ids: args?.ids }, "mini-profiles");
+    const shown = ids.filter((id) => !isHidden(id));
+    return shown.length === ids.length ? args : { ...args, ids: shown };
+}
 
 /**
  * A read about a hidden chat is refused before anything is asked, and a list leaves hidden chats out.
@@ -117,10 +207,11 @@ const withoutHiddenUploads = (files, isHidden) =>
  * @param {object} deps.look - the cache's lookups ({@link ownConversations})
  * @param {(message: string) => object} deps.err - the tool error reply
  * @param {(threadId: string) => boolean} deps.isHidden - by the deployment's policy
+ * @param {() => boolean} deps.anyHidden - whether there is a chat it hides
  * @param {string} deps.hiddenText - what a read of a hidden chat is answered with
  * @returns {{id: string, wrap: (name: string, handler: Function) => Function}}
  */
-export function hiddenReadsMiddleware({ look, err, isHidden, hiddenText }) {
+export function hiddenReadsMiddleware({ look, err, isHidden, anyHidden, hiddenText }) {
     const isAboutHidden = (tool, a) => {
         if (UNCHECKED_TOOLS.has(tool) || toolNeed(tool, a) !== "read") return false;
         const named = (ROUTED_THREADS[tool]?.(a, look) ?? []).filter((t) => typeof t === "string");
@@ -131,26 +222,28 @@ export function hiddenReadsMiddleware({ look, err, isHidden, hiddenText }) {
         wrap:
             (name, handler) =>
             async (args, ...rest) => {
-                const a = args ?? {};
+                if (!anyHidden()) return handler(args, ...rest);
+                let a = args ?? {};
+                if (name === "zalo_read" && a.name === "mini-profiles" && given(a.args?.ids)) {
+                    const shown = withoutHiddenPeople(a.args, isHidden);
+                    if (Array.isArray(shown.ids) && !shown.ids.length && shown !== a.args)
+                        return { content: [{ type: "text", text: JSON.stringify({ name: a.name, data: {} }) }] };
+                    a = { ...a, args: shown };
+                }
                 if (isAboutHidden(name, a)) return err(hiddenText);
-                const result = await handler(args, ...rest);
-                const uploads = name === "zalo_file" && a.action === "list";
-                const pick = uploads ? (body) => ["files", body.files] : listFilter(name, a);
-                if (!pick || result?.isError || result?.content?.[0]?.type !== "text") return result;
+                const result = await handler(a, ...rest);
+                const filter = listFilter(name, a);
+                if (!filter || result?.isError || result?.content?.[0]?.type !== "text") return result;
                 let body;
                 try {
                     body = JSON.parse(result.content[0].text);
                 } catch {
                     return result;
                 }
-                const [field, value] = pick(body);
-                if (value === undefined || value === null) return result;
-                const without = uploads
-                    ? withoutHiddenUploads
-                    : name === "zalo_label"
-                      ? withoutHiddenLabels
-                      : withoutHiddenEntries;
-                const text = JSON.stringify({ ...body, [field]: without(value, isHidden) });
+                for (const [field, without] of Object.entries(filter))
+                    if (body?.[field] !== undefined && body[field] !== null)
+                        body[field] = without(body[field], isHidden);
+                const text = JSON.stringify(body);
                 return { ...result, content: [{ ...result.content[0], text }, ...result.content.slice(1)] };
             },
     };

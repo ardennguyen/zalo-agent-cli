@@ -809,6 +809,9 @@ Các mức là các nhóm Hành vi của tài khoản, theo thứ tự, nhóm đ
   token, không nêu tin nào mà đòi nội dung một cuộc trò chuyện, gửi tin hay thay đổi), `CONVERSATION_HELD` (một người
   đang nhận cuộc trò chuyện, bên dưới). Mỗi lần
   là một sự kiện `refusedSend` kèm `code`; `NO_WORK_POWER` (agent có `powers.work` tắt, ở trên) là một sự kiện `power`. `CALL_CLOSED` và `OUTSIDE_CALL` không bao giờ được gửi nữa.
+  Hai câu trả lời không thuộc các quy tắc này và giống nhau với mọi bên gọi: `BAD_ID` (một tham số không được viết như một
+  id; tham số đó được nêu tên) và `WRONG_CONVERSATION` (`threadId` hoặc `groupId` đã cho không phải cuộc trò chuyện của tin
+  nhắn, nhắc hẹn, bình chọn hay ghi chú nêu cùng).
 - **Cuộc trò chuyện đã có người nhận: `routing.held`** (4.10.0; chính sách riêng của tài khoản; tối đa 2000) liệt kê
   `{"threadId": "<id>", "since": "<giờ ISO>", "until": "<giờ ISO>"}`. Khi một cuộc đang được giữ, mọi lệnh của kết nối AI
   cần mức `reply` hoặc `full` ở đó bị từ chối với `CONVERSATION_HELD`, có nêu tin hay không, kể cả ở cuộc trò chuyện của

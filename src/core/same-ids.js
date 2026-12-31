@@ -39,7 +39,7 @@ export const ID_LIST_INPUTS = Object.freeze(["threadIds", "groupIds", "userIds",
 
 /** How the elements of a raw call's list name what they name: field by field, `about` a conversation or a person. */
 const MESSAGE = { fields: ["cliMsgIdUndo", "globalMsgId", "cliMsgId"] };
-const TOPIC = { bare: true, fields: ["topicId", "id"], also: ["topicType", "type"] };
+const TOPIC = { bare: true, fields: ["topicId", "id"], loose: true };
 /**
  * The arguments of the raw reads and writes that name ids, each in its documented shape:
  * - `one`: one id; `many`: a list of them (one alone is a list of one);
@@ -76,7 +76,11 @@ const RAW_ARGS = {
     versions: { versions: true, about: true },
     items: {
         byId: true,
-        each: { bare: true, fields: ["id", "threadId", "tId"], also: ["msgId", "cliMsgId", "localMsgId"] },
+        each: {
+            bare: true,
+            fields: ["id", "threadId", "tId"],
+            also: ["msgId", "cliMsgId", "localMsgId", "type", "isGroup"],
+        },
         about: true,
     },
     queueInfo: { byId: true, about: true },

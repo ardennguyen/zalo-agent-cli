@@ -251,6 +251,47 @@ describe("the search history written back", () => {
         assert.deepEqual(kept([{ id: "19" }], [{ id: "g19" }]), [{ id: "g19" }]);
         assert.deepEqual(kept([{ id: "19", type: 0 }], '[{"id":"18"}]'), [{ id: "18" }, { id: "19", type: 0 }]);
         assert.deepEqual(kept(null), []);
+        const asText = { version: 3, listRecent: '[{"id":"19","type":0},{"id":"18"}]' };
+        assert.deepEqual(kept(asText, [{ id: "18" }]), [{ id: "18" }, { id: "19", type: 0 }]);
+        assert.deepEqual(kept(JSON.stringify(asText)), [{ id: "19", type: 0 }]);
+        assert.deepEqual(kept({ listRecent: [], version: 3 }), []);
+        assert.deepEqual(kept({ version: 3 }), []);
+    });
+
+    it("a list given as text: read without the hidden chats, written back with them", async () => {
+        const s = server({ reply: () => sessionOk({ ...recent, listRecent: JSON.stringify(recent.listRecent) }) });
+        const read = await s.call("zalo_read", { name: "recent-searches" });
+        assert.equal(showsHidden(read.text), false);
+        assert.deepEqual(JSON.parse(read.body.data.listRecent), [recent.listRecent[1]]);
+        const args = { listRecent: read.body.data.listRecent, version: 3 };
+        const done = await s.call("zalo_write", { name: "recent-search-update", args, confirm: true });
+        assert.equal(done.isError, false, done.text);
+        assert.deepEqual(
+            sent(s.web.find((c) => c.path === "/api/recentsearch/update")).list_recent.map((x) => x.id),
+            [VISIBLE, HIDDEN, HIDDEN_GROUP],
+        );
+    });
+
+    it("in a form nobody knows, nothing is written", async () => {
+        const forms = [
+            "something else",
+            { listRecent: "eJyLjgUAARUAuQ==", version: 3 },
+            { listRecent: JSON.stringify(recent.listRecent).slice(0, -1), version: 3 },
+            { version: 3, entries: "eJyLjgUAARUAuQ==" },
+            { listRecent: [{ who: { person: HIDDEN } }], version: 3 },
+        ];
+        for (const form of forms) {
+            const s = server({ reply: () => sessionOk(form) });
+            const args = { listRecent: [{ id: VISIBLE, type: 0 }], version: 3 };
+            const r = await s.call("zalo_write", { name: "recent-search-update", args, confirm: true });
+            assert.equal(r.isError, true, JSON.stringify(form));
+            assert.match(r.text, /a form this server does not know, so it was not changed/);
+            assert.equal(showsHidden(r.text), false);
+            assert.equal(
+                s.web.some((c) => c.path === "/api/recentsearch/update"),
+                false,
+            );
+        }
     });
 });
 
@@ -297,6 +338,55 @@ describe("the other lists", () => {
         const answer = { name: "label-update", data: { labelData: LABELS, version: 6 } };
         const written = await through("zalo_write", { name: "label-update", args: { id: 2 } }, answer);
         assert.deepEqual(written.data.labelData[1].conversations, []);
+        const bare = { data: `{"convers":[{"destId":${HIDDEN}},{"destId":${VISIBLE}}]}` };
+        assert.equal(
+            (await through("zalo_conversation", { action: "auto_delete_status" }, bare)).data,
+            JSON.stringify({ convers: [{ destId: VISIBLE }] }),
+            "a list given as text, its ids as numbers",
+        );
+        const unread = { data: { convers: `[{"destId":"${VISIBLE}"`, note: "as it is" } };
+        assert.deepEqual((await through("zalo_read", { name: "blocksharing-list" }, unread)).data, {
+            note: "as it is",
+        });
+    });
+
+    it("the raw label writes: Zalo's list as text shows no hidden chat, and one that cannot be read is left out", async () => {
+        const writes = {
+            "label-add": { text: "New", color: "#0068FF" },
+            "label-update": { id: 1, text: "Work", color: "#0068FF", offset: 0 },
+            "label-delete": { ids: [3] },
+            "label-reorder": {
+                order: [
+                    { id: 1, offset: 1 },
+                    { id: 2, offset: 0 },
+                ],
+            },
+        };
+        for (const [name, args] of Object.entries(writes)) {
+            const answered = async (labelData, o = {}) => {
+                const s = server({ reply: () => sessionOk({ labelData, version: 6 }), ...o });
+                const r = await s.call("zalo_write", { name, args, confirm: true });
+                assert.equal(r.isError, false, r.text);
+                assert.equal(s.web.length, 1, name);
+                return r;
+            };
+            const r = await answered(JSON.stringify(LABELS));
+            assert.equal(showsHidden(r.text), false, name);
+            assert.equal(r.body.data.version, 6);
+            assert.deepEqual(
+                JSON.parse(r.body.data.labelData).map((l) => [l.id, l.conversations]),
+                [
+                    [1, [VISIBLE, `g${GROUP}`]],
+                    [2, []],
+                ],
+                name,
+            );
+            const broken = await answered(JSON.stringify(LABELS).slice(0, -1));
+            assert.deepEqual(broken.body.data, { version: 6 }, name);
+            assert.deepEqual((await answered("")).body.data, { labelData: "", version: 6 }, name);
+            const all = await answered(JSON.stringify(LABELS), { hiddenChats: "include" });
+            assert.equal(all.body.data.labelData, JSON.stringify(LABELS), name);
+        }
     });
 
     it("what may name a hidden chat: hiding and showing it, syncing this machine's copy; nothing else", async () => {

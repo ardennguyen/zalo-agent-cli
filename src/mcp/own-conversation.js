@@ -75,36 +75,102 @@ const LISTING_READS = new Set(["blocksharing-list", "offline-check", "recent-sea
 /** The fields that name the conversation of an entry in such a list. */
 const ENTRY_IDS = ["destId", "idTo", "toid", "toId", "tId", "threadId", "groupId", "grid", "userId", "uid", "id"];
 
-/** A value without the entries (list elements, keys of an object by id) that are about a hidden chat. */
-function withoutHiddenEntries(value, isHidden) {
-    const hidden = (v) => (typeof v === "string" || typeof v === "number") && isHidden(v);
-    if (Array.isArray(value))
-        return value
-            .filter((v) => !hidden(v) && !(v && typeof v === "object" && ENTRY_IDS.some((k) => hidden(v[k]))))
-            .map((v) => withoutHiddenEntries(v, isHidden));
+/** Text that is, or was meant to be, a list or an object. */
+const LIST_TEXT = /^\s*[[{]/;
+/** In JSON text: a string, or a bare number too long to be read without losing digits. */
+const LONG_NUMBERS = /"(?:[^"\\]|\\.)*"|(?<![\d.])-?\b\d{16,}\b(?![.eE])/g;
+/** What stands for a value that is left out. */
+const GONE = Symbol("left out");
+
+/**
+ * The list or object a text holds, its long ids kept digit by digit; undefined: it cannot be opened.
+ *
+ * @param {string} text
+ * @returns {any}
+ */
+function openText(text) {
+    if (!LIST_TEXT.test(text)) return undefined;
+    try {
+        return JSON.parse(text.replace(LONG_NUMBERS, (m) => (m.startsWith('"') ? m : `"${m}"`)));
+    } catch {
+        return undefined;
+    }
+}
+
+/** The ids a text or a number may name: it, and each long number in it. */
+const idsIn = (v) => [String(v), ...(String(v).match(/\d{5,}/g) ?? [])];
+
+/** Zalo gives some lists as JSON text: what `filter` makes of the opened one, as text again. */
+function inText(text, filter) {
+    const opened = openText(text);
+    if (opened === undefined) return GONE;
+    const kept = filter(opened);
+    return kept === GONE ? GONE : JSON.stringify(kept);
+}
+
+/** One value without what is about a hidden chat, or GONE when all of it is, or when nobody can tell. */
+function shown(value, isHidden) {
+    if (typeof value === "number") return isHidden(value) ? GONE : value;
+    if (typeof value === "string") {
+        // A list that cannot be opened may name anyone; one without a digit names nobody.
+        if (LIST_TEXT.test(value) && /\d/.test(value)) return inText(value, (v) => shown(v, isHidden));
+        return idsIn(value).some((id) => isHidden(id)) ? GONE : value;
+    }
+    if (Array.isArray(value)) return value.map((v) => shown(v, isHidden)).filter((v) => v !== GONE);
     if (!value || typeof value !== "object") return value;
+    const isId = (v) => (typeof v === "string" || typeof v === "number") && isHidden(v);
+    if (ENTRY_IDS.some((k) => isId(value[k]))) return GONE;
     return Object.fromEntries(
         Object.entries(value)
-            .filter(([k]) => !hidden(k))
-            .map(([k, v]) => [k, withoutHiddenEntries(v, isHidden)]),
+            .filter(([k]) => !isHidden(k))
+            .map(([k, v]) => [k, shown(v, isHidden)])
+            .filter(([, v]) => v !== GONE),
     );
 }
 
-/** A label is no conversation, whatever its id: only what it lists is looked at. */
-const withoutHiddenLabels = (labels, isHidden) =>
-    Array.isArray(labels)
-        ? labels.map((l) =>
-              Array.isArray(l?.conversations)
-                  ? { ...l, conversations: withoutHiddenEntries(l.conversations, isHidden) }
-                  : l,
-          )
-        : labels;
+/** A value without the entries (list elements, keys of an object by id) that are about a hidden chat. */
+function withoutHiddenEntries(value, isHidden) {
+    const kept = shown(value, isHidden);
+    return kept === GONE ? null : kept;
+}
 
-/** Zalo's own answer to a label change, which may be the whole list. */
-const withoutHiddenLabelAnswer = (answer, isHidden) =>
-    Array.isArray(answer?.labelData)
-        ? { ...answer, labelData: withoutHiddenLabels(answer.labelData, isHidden) }
-        : answer;
+/** A label is no conversation, whatever its id: only what it lists is looked at. */
+function labelsShown(labels, isHidden) {
+    if (typeof labels === "string") return labels.trim() ? inText(labels, (v) => labelsShown(v, isHidden)) : labels;
+    if (labels === undefined || labels === null) return labels;
+    if (!Array.isArray(labels)) return GONE;
+    return labels
+        .map((l) => {
+            if (!l || typeof l !== "object" || Array.isArray(l)) return shown(l, isHidden);
+            const { id, text, ...rest } = l;
+            const kept = shown(rest, isHidden);
+            return kept === GONE
+                ? GONE
+                : { ...(id !== undefined && { id }), ...(text !== undefined && { text }), ...kept };
+        })
+        .filter((l) => l !== GONE);
+}
+
+function withoutHiddenLabels(labels, isHidden) {
+    const kept = labelsShown(labels, isHidden);
+    return kept === GONE ? null : kept;
+}
+
+/** Zalo's own answer to a label change, which may be the whole list, as a list or as JSON text. */
+function withoutHiddenLabelAnswer(answer, isHidden) {
+    if (typeof answer === "string") {
+        const kept = answer.trim() ? inText(answer, (v) => withoutHiddenLabelAnswer(v, isHidden)) : answer;
+        return kept === GONE ? null : kept;
+    }
+    if (Array.isArray(answer)) return withoutHiddenLabels(answer, isHidden);
+    if (!answer || typeof answer !== "object") return answer;
+    const { labelData, ...rest } = answer;
+    const labels = labelsShown(labelData, isHidden);
+    return {
+        ...withoutHiddenEntries(rest, isHidden),
+        ...(labels !== GONE && Object.hasOwn(answer, "labelData") && { labelData: labels }),
+    };
+}
 
 /** An upload that went to a hidden chat, without where it went. */
 const withoutHiddenUploads = (files, isHidden) =>
@@ -157,6 +223,11 @@ function listFilter(tool, a) {
     return null;
 }
 
+/** The search history came in a form that cannot be read: writing it back could lose entries. */
+const UNKNOWN_HISTORY =
+    "The search history as Zalo has it came in a form this server does not know, so it was not changed: what it holds " +
+    "could be lost.";
+
 /**
  * The search history to be written, with the hidden chats Zalo's current one has and its reader was not shown.
  *
@@ -165,9 +236,10 @@ function listFilter(tool, a) {
  * @param {(threadId: string) => boolean} isHidden
  * @param {(threadId: string) => number} typeOf - 0 a person, 1 a group, for an entry that does not say
  * @returns {Array<object>}
+ * @throws {Error} when the current one is in a form nobody knows
  */
 export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
-    const asked = typeof wanted === "string" ? JSON.parse(wanted) : wanted;
+    const asked = typeof wanted === "string" ? (openText(wanted) ?? wanted) : wanted;
     const out = Array.isArray(asked) ? [...asked] : [asked];
     const there = new Set(out.map((x) => conversationKey(x?.id ?? x?.userId)));
     const keep = (id, entry) => {
@@ -178,18 +250,38 @@ export function keepHiddenSearches(current, wanted, isHidden, typeOf) {
         out.push({ ...entry, id: key, ...(!says && { type: typeOf(key) }) });
     };
     const hidden = (v) => (typeof v === "string" || typeof v === "number") && isHidden(v);
+    const opened = (v) => (typeof v === "string" ? (openText(v) ?? v) : v);
+    /** Whether a list was seen, and a text outside one: a history that is all text cannot be told from no history. */
+    let lists = false;
+    let text = false;
     const walk = (value) => {
         if (!value || typeof value !== "object") return;
-        for (const [k, v] of Object.entries(value)) {
+        if (Array.isArray(value)) lists = true;
+        for (const [k, given] of Object.entries(value)) {
+            const v = opened(given);
             const object = v && typeof v === "object" && !Array.isArray(v);
             const field = object ? ENTRY_IDS.find((f) => hidden(v[f])) : undefined;
+            if (!Array.isArray(value)) {
+                if (/^g?\d+$/.test(k)) lists = true;
+                else if (typeof v === "string" && v.trim()) text = true;
+                // The list itself, as text that does not open.
+                if (typeof v === "string" && /recent|convers/i.test(k) && !/^\s*\d*\s*$/.test(v))
+                    throw new Error(UNKNOWN_HISTORY);
+            }
+            if (typeof v === "string" && LIST_TEXT.test(v) && /\d/.test(v)) throw new Error(UNKNOWN_HISTORY);
             if (field) keep(v[field], v);
             else if (Array.isArray(value) && hidden(v)) keep(v, {});
             else if (!Array.isArray(value) && hidden(k)) keep(k, object ? v : {});
             else walk(v);
         }
     };
-    walk(current);
+    const now = opened(current);
+    if (now !== null && now !== undefined && now !== "" && typeof now !== "object") throw new Error(UNKNOWN_HISTORY);
+    walk(now);
+    if (text && !lists) throw new Error(UNKNOWN_HISTORY);
+    // One it names in a place not looked at above.
+    const named = idsIn(JSON.stringify(now) ?? "").filter((id) => isHidden(id));
+    if (named.some((id) => !there.has(conversationKey(id)))) throw new Error(UNKNOWN_HISTORY);
     return out;
 }
 
@@ -240,10 +332,10 @@ export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = is
                 if (!anyHidden()) return handler(args, ...rest);
                 let a = args ?? {};
                 if (name === "zalo_read" && a.name === "mini-profiles" && given(a.args?.ids)) {
-                    const shown = withoutHiddenPeople(a.args, isHidden);
-                    if (Array.isArray(shown.ids) && !shown.ids.length && shown !== a.args)
+                    const asked = withoutHiddenPeople(a.args, isHidden);
+                    if (Array.isArray(asked.ids) && !asked.ids.length && asked !== a.args)
                         return { content: [{ type: "text", text: JSON.stringify({ name: a.name, data: {} }) }] };
-                    a = { ...a, args: shown };
+                    a = { ...a, args: asked };
                 }
                 if (isAboutHidden(name, a)) return err(hiddenText);
                 const result = await handler(a, ...rest);
@@ -253,7 +345,7 @@ export function hiddenChatsMiddleware({ look, err, isHidden, isHiddenTarget = is
                 try {
                     body = JSON.parse(result.content[0].text);
                 } catch {
-                    return result;
+                    return err("Zalo answered in a form this server cannot read; the answer is left out.");
                 }
                 for (const [field, without] of Object.entries(filter))
                     if (body?.[field] !== undefined && body[field] !== null)

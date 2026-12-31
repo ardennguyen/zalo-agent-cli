@@ -29,7 +29,7 @@ import {
 import { confirmInput, dryRunInput, ticketInput } from "./action-tool.js";
 import { fileIdSchema, withFiles } from "./file-input.js";
 import { allowUnknownInput } from "./known-id-guard.js";
-import { pinFailureLine, pinRefusal, withoutHidden } from "../core/hidden-chats.js";
+import { hiddenKey, pinFailureLine, pinRefusal, withoutHidden } from "../core/hidden-chats.js";
 import { changeHiddenPin, readHidden, resetHiddenPinAndDelete } from "../core/hidden-chat-actions.js";
 import { askOnSecurePage } from "../core/secure-page.js";
 import { resolveAllowPinArgument, resolveApproval } from "../core/deploy-policy.js";
@@ -383,7 +383,7 @@ export const CONVERSATION_ACTIONS = {
             if (held.needsReply) return held;
             if (held.error) throw new Error(held.error);
             await ctx.api.setHiddenConversations(true, a.threadIds, type);
-            for (const id of a.threadIds) ctx.hidden().ids.add(String(id));
+            for (const id of a.threadIds) ctx.hidden().ids.add(hiddenKey(id));
             return { success: true, threadIds: a.threadIds, threadType: ctx.threadTypeName(type) };
         },
     },
@@ -406,7 +406,7 @@ export const CONVERSATION_ACTIONS = {
             if (held.needsReply) return held;
             if (held.error) throw new Error(held.error);
             await ctx.api.setHiddenConversations(false, a.threadIds, type);
-            for (const id of a.threadIds) ctx.hidden().ids.delete(String(id));
+            for (const id of a.threadIds) ctx.hidden().ids.delete(hiddenKey(id));
             return { success: true, threadIds: a.threadIds, threadType: ctx.threadTypeName(type) };
         },
     },

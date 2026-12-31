@@ -19,6 +19,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   (`hd: true`), and `size: "standard"` the other; `msg media --hd` on the command line. It takes more storage (docs/configuration.md).
 - **`db backup` says how long it took, how long it held up a writer and how often it began again**, so the journal of a
   nightly run shows it.
+- **Clean up stored photos and files by choice** (`db media-use`, `db media-cleanup`; for a console the fleet controller's
+  `/accounts/<ownId>/media-use` and `/media-cleanups`): the storage each conversation takes by kind and age; a check of a
+  choice that deletes nothing and says what Zalo or zCloud still has and what would be lost for good; the deletion of exactly
+  that list, which can be stopped and goes on after a restart; and a ZIP of it first, in parts of 2 GB kept for 24 hours.
+  Messages and their text stay and show `mediaCleaned: {at, by, from}` in `zalo_get_history`.
 - **`lastMessage.text` of the conversation lists names the people it tags** as the account calls them now, and `@All`.
 - **Zalo's translation of one message** (`read run translate --arg msgId=…`, MCP `zalo_read` `translate`): between
   Vietnamese and English, Chinese or Korean, with mentions, links and emoji put back in their places. The text of a message

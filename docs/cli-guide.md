@@ -9,7 +9,7 @@ Automate Zalo messaging, groups, contacts, payments, and real-time events via `z
 Handles: login/logout, messaging (text/image/file/sticker/voice/video/link), reactions, mentions, recall, message history, friends, groups, conversations, profile, polls, reminders, auto-reply, quick messages, labels, catalogs, listen (WebSocket), webhooks, local SQLite cache + mobile sync, bank cards, VietQR, multi-account with proxy, **Official Account (OA) API v3.0** (OAuth login, OA messaging, followers, tags, articles, store, webhook listener), **MCP Server** (Model Context Protocol for Claude Code and MCP clients).
 Does NOT handle: Zalo Mini App, Zalo Ads, ZNS templates, non-Zalo platforms.
 
-Surface: **360 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
+Surface: **362 CLI commands** across 45 command containers (27 top-level groups + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook`) + **39 MCP tools**. The exhaustive list is [the command reference](../skills/zalo-cli/references/commands.md) — that file is generated from source and is authoritative whenever this file is less specific.
 
 ## Prerequisites
 
@@ -196,6 +196,10 @@ zalo-agent db usage                                   # Storage on this machine,
 zalo-agent db purge --dry-run | --yes                 # Quota/retention purge now (delete-only; through the daemon when one runs)
 zalo-agent db usage --media-days                      # Also the stored photos and files of the messages of each day
 zalo-agent db purge-media --before 2026-01-01 --max-bytes 500000000 --dry-run | --yes  # The oldest photos and files alone; every message stays (--operation-id <id>: safe to repeat)
+zalo-agent db media-use --measure                         # Stored media by conversation, kind and age
+zalo-agent db media-cleanup check --all --kind video --older-than 90   # What deleting them frees, and what would be lost; deletes nothing
+zalo-agent db media-cleanup start <id> --what again --by An --yes      # Delete that list (again: only what Zalo or zCloud still has; all)
+zalo-agent db media-cleanup zip <id> --what lost --yes                 # Pack it first, kept for 24 hours
 
 # Runtime policy: what a running daemon takes without a restart (confirm mode, links, webhooks, quotas, retention).
 zalo-agent policy get [key] [--tenant <id>] [--effective]   # The account's (or a tenant's) policy and its rev
@@ -442,7 +446,7 @@ Every write changes something. 26 of the 27 have been answered by a live account
 
 | File | Contents |
 |------|----------|
-| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 360 commands + 39 MCP tools) |
+| [the command reference](../skills/zalo-cli/references/commands.md) | **Authoritative** exhaustive reference — every command, subcommand, flag, and default (all 362 commands + 39 MCP tools) |
 | [MCP Server (wiki)](https://github.com/ardennguyen/zalo-agent-cli/wiki/MCP-Server) | MCP tools, parameters, return shapes, architecture (English and Vietnamese pages) |
 | [oa-command-reference.md](../skills/zalo-cli/references/oa-command-reference.md) | Official Account, ZBS, Social API and Zalo Bot reference: every `oa`/`zbs`/`social`/`bot` command, webhook events and signature, error codes, ZBS permissions, webhook checklist |
 | [login-flow.md](../skills/zalo-cli/references/login-flow.md) | QR login, headless credentials login, multi-account, proxy formats, troubleshooting |

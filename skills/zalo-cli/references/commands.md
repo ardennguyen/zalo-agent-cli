@@ -60,7 +60,7 @@ This reference is the source of truth for the command surface: where another doc
 | `cloud` | 8 (`ls`, `plan`, `apply`, `get` and `cloud key`) |
 | `file` | 4 |
 | `bank` | 5 |
-| `db` | 7 (`query`, `backup`, `export`, `verify`, `usage`, `purge`, `purge-media`) |
+| `db` | 9 (`query`, `backup`, `export`, `verify`, `usage`, `purge`, `purge-media`, `media-use`, `media-cleanup`) |
 | `policy` | 4 (`get`, `set`, `unset`, `token`) |
 | `presence` | 4 (`status`, `wake`, `park`, `resume`) |
 | `session` | 1 (`renew`) |
@@ -71,7 +71,7 @@ This reference is the source of truth for the command surface: where another doc
 | `zbs` (all subgroups) | 18 |
 | `social` | 6 |
 | `bot` (with `bot webhook`) | 15 |
-| **Total** | **360 CLI commands** (251 personal + 109 OA/ZBS/Social/Bot) + 39 MCP tools |
+| **Total** | **362 CLI commands** (253 personal + 109 OA/ZBS/Social/Bot) + 39 MCP tools |
 
 ## Provenance
 

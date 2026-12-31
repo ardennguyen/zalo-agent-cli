@@ -116,7 +116,7 @@ Each of these reports success, or names the wrong cause. They were all learned t
 
 | Invariant | Current | Source of truth | How to check |
 |---|---|---|---|
-| CLI commands | **360** invokable leaves (251 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
+| CLI commands | **362** invokable leaves (253 personal + 109 OA/ZBS/Social/Bot) | the live commander tree | walk it (see below) — counting strings in `tests/cli/surface.test.js` gives the wrong answer |
 | Command groups | **45** containers — 27 top-level + 11 OA subgroups + 3 ZBS subgroups + `mcp webhook` + `account security` + `cloud key` + `bot webhook` | the live commander tree | walk it. The number of `register*` calls in `src/index.js` is neither number: `oa` registers 11 nested subgroups of its own, and `login`/`sync` register leaves, not groups |
 | MCP tools | **39** | `src/mcp/mcp-tools.js` | `grep -c 'server.registerTool' src/mcp/mcp-tools.js` |
 | OA/ZBS/Social/Bot commands | **109** (70 `oa` + 18 `zbs` + 6 `social` + 15 `bot`) | `src/commands/oa.js` + `src/commands/oa/*.js`, `src/commands/zbs.js`, `src/commands/social.js`, `src/commands/bot.js` | `node scripts/count-surface.mjs`. `zbs` counts with `oa`: both are the official API on the OA's OAuth token, so "personal" stays the unofficial surface |
@@ -771,6 +771,15 @@ with a lost or half-restored database the files are the only copy.
 
 A tenant spread over several hosts is summed per host only: the console reads `/zalo/admin/usage` and pushes
 per-account caps.
+
+**`db media-cleanup` (2026-12-31) deletes by a list a person agreed to** (`src/core/media-cleanup.js`): the check writes every
+file down in `media_cleanup_items` (size, time, message ids, extra files, where it can be had again), and the run compares
+each one with that before it goes. It and `db purge-media` remove a file through the same `createFileRemover`
+(`src/core/media-purge.js`), which asks who else uses it: a change there changes both. The outcome of an entry is written in the
+transaction that clears its pointers, so a killed run repeats at most one file, which it then finds gone. `stop()` of the
+daemon leaves a run `running` for the next process; a person's stop makes it `stopped`. For a stopped account the
+controller runs a child that holds `daemon.lock`, and `src/commands/fleet.js` ends it before any start. A row cleaned by
+somebody has `mediaCleanedBy` beside `mediaPrunedAt`; a purge leaves the first NULL.
 
 **`db purge-media` (2026-12-28) is the same writer, asked for by a console with its own storage levels**
 (`src/core/media-purge.js`): files only, by a day and a number of bytes, blind to every quota clock, no retention floor.

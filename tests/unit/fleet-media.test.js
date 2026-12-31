@@ -38,7 +38,10 @@ function startCli(args, { input, onProgress }) {
         (resolve) => (c.end = (reply, code = 0) => resolve({ code, stdout: JSON.stringify(reply), stderr: "" })),
     );
     children.push(c);
-    return { done: c.done, cancel: (s) => (c.signals.push(s), (deaf && s !== "SIGKILL") || c.end({})) };
+    return {
+        done: c.done,
+        cancel: (s) => (c.signals.push(s), (deaf && s !== "SIGKILL") || c.end({}, s === "SIGKILL" ? 130 : 0)),
+    };
 }
 const call = async (path, method = "GET", body = undefined, headers = {}) => {
     const r = await fetch(`${base}${path}`, {

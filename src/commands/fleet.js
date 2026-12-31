@@ -987,6 +987,7 @@ export function registerFleetCommands(program) {
                 relay: (ownId, path, params, o) => callViaDaemon(getAccountDir(ownId), path, params, o),
                 startCli: (args, o) => startSelf(args, o),
                 isRunning: (id) => getDaemonStatus(getAccountDir(id)).running,
+                mayWork: (id) => !leases || leases.holds(id),
                 log,
             });
             for (const how of ["start", "restart"]) {

@@ -519,6 +519,16 @@ export function createFleetController({
      * @returns {Promise<boolean>}
      */
     async function handle(req, res, ctx) {
+        /** What a request holds until it is over, whichever way it ends. */
+        const held = [];
+        try {
+            return await serve(req, res, ctx, (free) => free && held.push(free));
+        } finally {
+            for (const free of held) free();
+        }
+    }
+
+    async function serve(req, res, ctx, holds) {
         const path = ctx.path;
         if (qr && (path === "/accounts/qr" || path.startsWith("/accounts/qr/"))) return qr.handle(req, res, ctx);
         const getOnly = () => (send(res, 405, { error: "GET only", code: "METHOD_NOT_ALLOWED" }), true);
@@ -626,7 +636,7 @@ export function createFleetController({
             if (!guard(req, res, "remove", ownId)) return true;
             log(`[fleet] remove ${ownId} (${ctx.who} ${ctx.ip})`);
             const stopped = await stopFor(ownId, "admin-remove");
-            await media?.release(ownId);
+            holds(await media?.release(ownId, { hold: true }));
             exports?.revoke(ownId, "the account is removed");
             let signedOut = null;
             const failed = async (detail, { begun }) => {
@@ -824,7 +834,7 @@ export function createFleetController({
             if (!guard(req, res, "logout", ownId)) return true;
             log(`[fleet] logout ${ownId} (${ctx.who} ${ctx.ip})`);
             const stopped = await stopFor(ownId, "admin-logout");
-            await media?.release(ownId);
+            holds(await media?.release(ownId, { hold: true }));
             media?.revoke(ownId);
             exports?.revoke(ownId, "the account is signed out");
             const r = await runCli(["--json", "--account", ownId, "logout", "--yes"]);

@@ -1,18 +1,23 @@
 /**
  * The controller's routes for an account's media use and clean-ups (src/core/fleet-media.js): what each one asks, where
  * it is asked (the running daemon, or a child for a stopped account), and that a child is ended before the account
- * starts.
+ * starts, or once this engine lost the account's lease.
  *
- * Red if a stopped account gets two children at once, if a start does not wait for the child, if a refusal loses its code, or if a path or a
- * part that is not there is handed out.
+ * Red if a stopped account gets two children at once, if a start does not wait for the child, if a stop makes a deletion
+ * go on, if a refusal loses its code, if a long answer is cut, or if a path or a part that is not there is handed out.
  */
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import express from "express";
-import { CONFIG_DIR } from "../../src/core/credentials.js";
+import { addAccount } from "../../src/core/accounts.js";
+import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
+import * as cacheDb from "../../src/core/db.js";
 import { createFleetMedia } from "../../src/core/fleet-media.js";
+import { startSelf } from "../../src/core/fleet-serve.js";
 import { zipDir, zipPartFile } from "../../src/core/media-cleanup.js";
 
 const A = "1000000000000000801";
@@ -23,6 +28,7 @@ let media;
 let live; // the daemon's answer to a request; null: none runs
 let children;
 let daemonAsked;
+let leased;
 
 /** A child as startSelf gives it, ended by the test. */
 function startCli(args, { input, onProgress }) {
@@ -60,6 +66,7 @@ beforeEach(() => {
     live = null;
     children = [];
     daemonAsked = [];
+    leased = true;
     media = createFleetMedia({
         relay: async (_ownId, path, params) => {
             daemonAsked.push([path, JSON.parse(JSON.stringify(params))]); // as it goes over the channel
@@ -67,6 +74,8 @@ beforeEach(() => {
         },
         startCli,
         isRunning: () => live !== null,
+        mayWork: () => leased,
+        leaseEveryMs: 5,
     });
 });
 
@@ -141,6 +150,105 @@ describe("fleet media: a stopped account", () => {
         children[1].end({});
     });
 
+    it("a stop of a run whose process is gone writes it down, and nothing goes on with it", async () => {
+        const stop = call(`/media-cleanups/${ID}/stop`, "POST");
+        const running = { id: ID, state: "running", run: { what: "all", by: "An" } };
+        const c = await child(0);
+        assert.deepEqual(c.params, { action: "stop", id: ID });
+        // However the record looks by now, a stop is no reason to go on.
+        c.end({ cleanup: running });
+        assert.equal((await stop).status, 202);
+        const got = call(`/media-cleanups/${ID}`);
+        (await child(1)).end({ cleanup: running });
+        await got;
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(children.length, 2);
+    });
+
+    it("a stop ends the child at work first, also one that had not begun", async () => {
+        const started = call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        const c = await child(0);
+        const stop = call(`/media-cleanups/${ID}/stop`, "POST");
+        const s = await child(1);
+        assert.deepEqual([c.signals, s.params], [["SIGINT"], { action: "stop", id: ID }]);
+        s.end({ cleanup: { id: ID, state: "stopped" } });
+        assert.equal((await stop).body.cleanup.state, "stopped");
+        await started;
+        assert.equal(children.length, 2);
+    });
+
+    it("the same question asked at once or again right after takes one child; a change is seen at once", async () => {
+        const asked = [1, 2, 3].map(() => call(`/media-cleanups/${ID}`));
+        (await child(0)).end({ cleanup: { id: ID, state: "checked" } });
+        for (const r of await Promise.all(asked)) assert.equal(r.body.cleanup.state, "checked");
+        assert.equal((await call(`/media-cleanups/${ID}`)).status, 200);
+        assert.equal(children.length, 1);
+        const zip = call(`/media-cleanups/${ID}/zip`, "POST", { what: "all" });
+        (await child(1)).end({ cleanup: { id: ID, state: "checked", zip: { state: "ready", parts: [] } } });
+        await zip;
+        const after = call(`/media-cleanups/${ID}`);
+        (await child(2)).end({ cleanup: { id: ID, state: "checked", zip: { state: "ready", parts: [] } } });
+        assert.equal((await after).body.cleanup.zip.state, "ready");
+    });
+
+    it("a lost lease ends the child, and nothing begins without one", async () => {
+        const started = call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        const c = await child(0);
+        c.onProgress({ cleanup: { id: ID, state: "running", run: { what: "all", by: "An" } } });
+        await started;
+        assert.deepEqual(c.signals, []);
+        leased = false;
+        await c.done;
+        assert.deepEqual(c.signals, ["SIGTERM"]);
+        assert.equal((await call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" })).status, 503);
+        assert.equal(children.length, 1);
+    });
+
+    it("while an account is being removed nothing begins, however long that takes", async () => {
+        const free = await media.release(A, { hold: true });
+        const start = () => call(`/media-cleanups/${ID}/start`, "POST", { what: "all", by: "An" });
+        assert.equal((await start()).status, 503);
+        (await media.release(A, { hold: true }))();
+        free();
+        assert.equal((await start()).status, 503, "a moment longer");
+        assert.equal(children.length, 0);
+    });
+
+    it("the answer of an account with 5,000 conversations arrives whole, from a real child", async () => {
+        addAccount(A, "An");
+        mkdirSync(getAccountDir(A), { recursive: true });
+        writeFileSync(join(getAccountDir(A), "hidden-threads.json"), JSON.stringify({ threadIds: [], hasPin: false }));
+        cacheDb.initDb(getAccountDbPath(A));
+        const some = { items: 3, bytes: 123_456 };
+        const none = { items: 0, bytes: 0 };
+        const by = { free: some, zalo: some, zcloud: none, lost: none };
+        cacheDb.putMediaCleanup({
+            id: ID,
+            state: "checked",
+            createdAt: Date.now(),
+            expiresAt: Date.now() + 86_400_000,
+            scope: { conversations: "all", kinds: ["photo"], olderThanDays: 0, before: null },
+            totals: { ...by, chosen: some, kept: none },
+            byConversation: Array.from({ length: 5000 }, (_, i) => ({
+                threadId: String(2000000000000000000n + BigInt(i)),
+                type: "group",
+                ...by,
+            })),
+        });
+        cacheDb.closeDb();
+        const script = process.argv[1];
+        process.argv[1] = fileURLToPath(new URL("../../src/index.js", import.meta.url));
+        try {
+            media = createFleetMedia({ relay: async () => null, startCli: startSelf, isRunning: () => false });
+            const { status, body } = await call(`/media-cleanups/${ID}`);
+            assert.equal(status, 200, JSON.stringify(body).slice(0, 300));
+            assert.equal(body.cleanup.byConversation.length, 5000);
+            assert.ok(JSON.stringify(body).length > 262_144);
+        } finally {
+            process.argv[1] = script;
+        }
+    });
+
     it("a child's refusal keeps its code; a locked key layer says what to do", async () => {
         const one = call(`/media-cleanups/${ID}`);
         (await child(0)).end({ error: "no such", code: "CLEANUP_NOT_FOUND", status: 404 }, 1);
@@ -183,5 +291,24 @@ describe("fleet media: a ZIP part", () => {
         utimesSync(zipDir(A, "check-0003"), old, old);
         sweep();
         assert.ok(!existsSync(file));
+    });
+
+    it("an account whose ZIPs cannot be looked at ends neither the sweep nor the controller", () => {
+        const [bad, file] = [zipDir("1000000000000000802"), zipPartFile(A, "check-0004", 1)];
+        mkdirSync(join(bad, ".."), { recursive: true });
+        writeFileSync(bad, "a file where the folder should be");
+        mkdirSync(zipDir(A, "check-0004"), { recursive: true });
+        writeFileSync(file, "x");
+        const old = new Date(Date.now() - 25 * 3_600_000);
+        utimesSync(file, old, old);
+        utimesSync(zipDir(A, "check-0004"), old, old);
+        media.start(() => ["1000000000000000802", A]);
+        media.stop();
+        assert.ok(!existsSync(file));
+        const none = () => {
+            throw new Error("the accounts cannot be read");
+        };
+        assert.doesNotThrow(() => (media.start(none), media.stop()));
+        rmSync(bad);
     });
 });

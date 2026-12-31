@@ -26,7 +26,7 @@ import { accountMCPConfig } from "../mcp/mcp-config.js";
 import { cloudProof } from "./cloud-proof.js";
 import { getAccountDbPath, getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
-import { resolveHiddenChats, resolveMediaStore } from "./deploy-policy.js";
+import { resolveHiddenChats, resolveMediaPhotos, resolveMediaStore } from "./deploy-policy.js";
 import { hiddenChatsFor } from "./hidden-chats.js";
 import { scopeOfDir } from "./keystore/keyring.js";
 import { mediaFileState, mediaPlainSize, openMedia, readMediaHeader } from "./keystore/media-seal.js";
@@ -35,7 +35,7 @@ import { working } from "./loop-work.js";
 import { createFileRemover, extrasFinder, pathKey, sharedFiles } from "./media-purge.js";
 import { anothersFile } from "./media-usage.js";
 import { createZipPart } from "./media-zip.js";
-import { hdCopyOf, isHdCopy } from "./photo-copies.js";
+import { hdCopyOf, isHdCopy, photoAddresses } from "./photo-copies.js";
 import { IdError, conversationKey, oneId } from "./same-ids.js";
 import {
     checkDiskRoom,
@@ -44,6 +44,7 @@ import {
     recordMediaPurge,
     storageRulesProblem,
 } from "./storage-quota.js";
+import { openDeadLinksCached } from "./sync-v2/dead-links.js";
 import { cdnKeepMs, pastCdnWindow } from "./sync-v2/media-age.js";
 import { DOWNLOADABLE_KINDS, sanitize } from "./sync-v2/media.js";
 import { STORE_SLICE_MS, stepPause } from "./sync-v2/slices.js";
@@ -88,6 +89,9 @@ const STATUS = {
     NO_ROOM: 507,
 };
 
+/** Which conversations are hidden cannot be told: never read, or not readable now. */
+const hiddenUnknown = () => refuse("HIDDEN_UNKNOWN", "which conversations are hidden is not known here");
+
 const none = () => ({ items: 0, bytes: 0 });
 const add = (sum, bytes, items = 1) => {
     sum.items += items;
@@ -101,15 +105,22 @@ export const zipDir = (ownId, id = "") => join(getAccountDir(String(ownId)), "me
 /** One part of a clean-up's ZIP. */
 export const zipPartFile = (ownId, id, n) => join(zipDir(ownId, id), `${n}.zip`);
 
-/** Delete the ZIPs whose time is over by their files' own: nobody may be there to read their records. */
+/**
+ * Delete the ZIPs whose time is over by their files' own: nobody may be there to read their records. A folder that cannot
+ * be read or deleted is tried again at the next sweep, and the others go on.
+ */
 export function sweepZips(ownId, { now = Date.now(), except = null } = {}) {
     const root = zipDir(ownId);
     if (!existsSync(root)) return;
     for (const id of readdirSync(root)) {
         if (id === except) continue;
         const dir = join(root, id);
-        const times = [dir, ...readdirSync(dir).map((f) => join(dir, f))].map((f) => lstatSync(f).mtimeMs);
-        if (now - Math.max(...times) > ZIP_KEEP_MS) rmSync(dir, { recursive: true, force: true });
+        try {
+            const times = [dir, ...readdirSync(dir).map((f) => join(dir, f))].map((f) => lstatSync(f).mtimeMs);
+            if (now - Math.max(...times) > ZIP_KEEP_MS) rmSync(dir, { recursive: true, force: true });
+        } catch {
+            /* the next one */
+        }
     }
 }
 
@@ -181,18 +192,30 @@ const attachmentsOf = (row) => {
  *
  * @param {string} ownId
  * @param {{db?: object, now?: number}} [o]
- * @returns {(msgIds: string[], o?: {size?: number, extras?: string[], held?: object}) => {place: "zcloud"|"zalo"|"lost", until: number|null}}
- *   `held`: the row of a message the caller has already, not read again; `until`: when Zalo's time for it ends; null for My Documents, which has none
+ * @returns {(msgIds: string[], o?: {size?: number, extras?: string[], held?: object}) =>
+ *   {place: "zcloud"|"zalo"|"lost", until: number|null}} `held`: the row of a message the caller has already; `until`: when
+ *   Zalo's time for it ends; null for My Documents, which has none
  */
 export function placer(ownId, { db = cacheDb, now = Date.now() } = {}) {
     const inCloud = cloudProof(ownId, { db, now });
     const kept = resolveMediaStore(ownId).kinds;
+    const both = resolveMediaPhotos(ownId) === "both";
+    let links = null;
+    /** Whether an address is left that did not answer "not found" before. */
+    const answers = (urls) => {
+        const dir = getAccountDir(String(ownId));
+        links ??= openDeadLinksCached(join(dir, "media"), scopeOfDir(dir));
+        return urls.some((u) => u && !links.has(u));
+    };
     const lost = { place: "lost", until: null };
     return (msgIds, { size = 0, extras = [], held = null } = {}) => {
         const rowOf = (id) => (held && String(held.msgId) === String(id) ? held : db.getMessageById(id));
-        // The cloud keeps one file of a message; an HD copy is the same photo again.
-        if (inCloud && extras.every(isHdCopy) && msgIds.every((id) => inCloud(id, rowOf(id))))
-            return { place: "zcloud", until: null };
+        // The cloud keeps one file of a message: with an HD copy beside it, that one counts, told by its size.
+        const hdCopies = extras.filter(isHdCopy);
+        if (inCloud && hdCopies.length === extras.length) {
+            const bytes = hdCopies.map(plainSizeOf);
+            if (msgIds.every((id) => inCloud(id, { held: rowOf(id), bytes }))) return { place: "zcloud", until: null };
+        }
         let until = Infinity;
         for (const id of msgIds) {
             const row = rowOf(id);
@@ -203,12 +226,25 @@ export function placer(ownId, { db = cacheDb, now = Date.now() } = {}) {
                 if (!(a.url || a.hdUrl) || !kept.has(a.kind)) return lost;
                 const att = { size: Math.max(Number(a.size) || 0, size) };
                 if (pastCdnWindow(row, att, { now, ownId })) return lost;
+                const photo = a.kind === "photo" ? photoAddresses(a, { both }) : { main: [a.url || a.hdUrl], hd: [] };
+                if (!answers(photo.main)) return lost;
+                // The HD copy comes back only while Zalo has it and the account keeps both.
+                if (hdCopies.length && a.kind === "photo" && !answers(photo.hd)) return lost;
                 if (String(row.threadId) !== String(ownId))
                     until = Math.min(until, Number(row.timestamp) + cdnKeepMs(att));
             }
         }
         return { place: "zalo", until: Number.isFinite(until) ? until : null };
     };
+}
+
+/** A stored file's size as it was received; null when it cannot be read. */
+function plainSizeOf(file) {
+    try {
+        return mediaPlainSize(file);
+    } catch {
+        return null;
+    }
 }
 
 let placed = { ownId: null, at: 0, of: null };
@@ -437,6 +473,22 @@ export function createMediaCleanup({
         };
     };
 
+    /** What a check comes to by conversation; the ones that are hidden by now are one sum. */
+    const viewConversations = (rec) => {
+        const h = hidden();
+        const shown = [];
+        let sum = null;
+        for (const c of rec.byConversation) {
+            if (h.known && !h.isHidden(c.threadId)) {
+                shown.push(c);
+                continue;
+            }
+            sum ??= { free: none(), zalo: none(), zcloud: none(), lost: none() };
+            for (const [k, into] of Object.entries(sum)) add(into, c[k].bytes, c[k].items);
+        }
+        return { byConversation: shown, hidden: sum };
+    };
+
     const view = (rec, { brief = false } = {}) => ({
         id: rec.id,
         state: rec.state,
@@ -445,7 +497,7 @@ export function createMediaCleanup({
         expiresAt: iso(rec.expiresAt),
         scope: rec.scope,
         totals: rec.totals,
-        ...(brief ? {} : { byConversation: rec.byConversation }),
+        ...(brief ? {} : viewConversations(rec)),
         ...viewRun(rec),
         ...viewZip(rec),
     });
@@ -528,7 +580,7 @@ export function createMediaCleanup({
         if (typeof id !== "string" || !ID.test(id)) throw refuse("INVALID", "id is 8 to 40 letters, digits, - or _");
         const { threads, except, kinds, olderThanDays } = c.value;
         const h = hidden();
-        if (!h.known) throw refuse("HIDDEN_UNKNOWN", "which conversations are hidden was never read here");
+        if (!h.known) throw hiddenUnknown();
         if (threads && [...threads].some((t) => h.isHidden(t)))
             throw refuse("HIDDEN_CHAT", "a hidden conversation is only taken when the setting shows hidden ones");
         free();
@@ -601,7 +653,7 @@ export function createMediaCleanup({
             const by = threads.get(threadId) ?? { free: none(), zalo: none(), zcloud: none(), lost: none() };
             threads.set(threadId, by);
             for (const sum of [t.chosen, t.free, t[where.place], by.free, by[where.place]]) add(sum, bytes);
-            if (where.until) until = Math.max(until ?? 0, where.until);
+            if (where.until) until = Math.min(until ?? Infinity, where.until);
             else if (where.place === "zalo") noDate++;
             batch.push({
                 n: ++n,
@@ -668,6 +720,7 @@ export function createMediaCleanup({
             throw refuse("NOTHING_CHOSEN", "there is nothing to delete in this choice");
         const problem = configProblem() ?? storageRulesProblem(me);
         if (problem) throw refuse("CONFIG_UNREADABLE", `${problem}: nothing was deleted`);
+        if (!hidden().known) throw hiddenUnknown();
         rec.run = { what, by: rec.run?.by ?? by, startedAt: rec.run?.startedAt ?? now(), endedAt: null };
         rec.state = "running";
         save(rec);
@@ -682,7 +735,10 @@ export function createMediaCleanup({
             "run",
             "a media clean-up",
             (mine) => clean(rec, mine),
-            (e) => Object.assign(rec, { state: "stopped", code: "FAILED", error: e.message }),
+            (e) => {
+                const code = e.code === "HIDDEN_UNKNOWN" ? e.code : "FAILED";
+                Object.assign(rec, { state: "stopped", code, error: e.message });
+            },
         );
 
     async function clean(rec, mine) {
@@ -691,7 +747,16 @@ export function createMediaCleanup({
         delete rec.code;
         delete rec.error;
         const stopped = () => mine.cancelled || !cacheDb.isDbOpen();
-        const at = now();
+        /** Which conversations are hidden, and where a file can be had again, as it is now. */
+        let isHidden;
+        let placeOf;
+        const lookAgain = () => {
+            const h = hidden();
+            if (!h.known) throw hiddenUnknown();
+            isHidden = h.isHidden;
+            placeOf = placer(me, { db, now: now() });
+        };
+        lookAgain();
         // Read before the rows are counted: a message stored from here on is looked at again before each removal.
         const { last } = db.mediaPointersAfter();
         const { uses, all } = await sharedFiles(db, { pause, stopped });
@@ -700,8 +765,6 @@ export function createMediaCleanup({
         const remover = createFileRemover({ ownId: me, db, last, all, undated, usageCache });
         const pointed = new Set(undated.map((r) => pathKey(r.localPath)));
         const extrasOf = extrasFinder(me, pause);
-        const placeOf = placer(me, { db, now: at });
-        const isHidden = hidden().isHidden;
         // Without a daemon the saved figure would stay as it was before, even when this process is killed.
         if (!usageCache) dropSavedUsage(me);
         const step = slicer(pause);
@@ -728,18 +791,24 @@ export function createMediaCleanup({
             if (!existsSync(dirname(file))) return "failed";
             // Another message with a date uses it by now; the remover knows those without one and those stored since.
             if ((uses.get(key) ?? (all.has(key) ? 1 : 0)) > dated || inIndex.has(key)) return "used";
-            if (rec.run.what === "again") {
+            // One the check found somewhere else goes only while it is there: nobody was told it would be lost.
+            if (entry.place !== "lost") {
                 const ids = rows.map((r) => r.msgId);
                 if (placeOf(ids, { size, extras: extras.map((x) => x[0]) }).place === "lost") return "expired";
             }
             const listed = new Map(extras.map(([x, xsize, xmtime]) => [x, { size: xsize, mtime: xmtime }]));
             const found = [];
+            let away = false;
             for (const r of rows)
                 for (const x of await extrasOf(r)) if (!all.has(pathKey(x)) && !pointed.has(pathKey(x))) found.push(x);
             const r = remover.remove(file, rows, [...listed.keys()], {
                 clear: (row) => db.clearCleanedPointer({ ...row, localPath: file, at: now(), by: rec.run.by }),
                 same: (st) => {
-                    if (st === null) return true; // it went, and its pointer did not: a run that was cut short
+                    if (st === null) {
+                        // It went, and its pointer did not: a run that was cut short. Not so when its folder went.
+                        away = !existsSync(dirname(file));
+                        return !away;
+                    }
                     if (st.size !== size || st.mtimeMs !== mtime) return false;
                     if (found.some((x) => !listed.has(x))) return false;
                     if (!hd && existsSync(hdCopyOf(file))) return false;
@@ -751,6 +820,7 @@ export function createMediaCleanup({
                 settle: (gone) => db.settleCleanupItem(rec.id, entry.n, gone === "removed" ? "removed" : "gone"),
             });
             freed += r.bytes;
+            if (away) return "failed";
             if (r.outcome === "missing") return "gone";
             // Nothing points at it and it is not there: somebody else removed it since the check.
             if (r.outcome === "changed" && !existsSync(file)) return "gone";
@@ -762,6 +832,7 @@ export function createMediaCleanup({
             const page = stopped() ? [] : db.cleanupItems(rec.id, { after, limit: PAGE });
             if (!page.length) break;
             after = page[page.length - 1].n;
+            lookAgain();
             for (const entry of page) {
                 if (stopped()) break walk;
                 if (entry.outcome === "removed" || entry.outcome === "gone") continue;
@@ -797,14 +868,26 @@ export function createMediaCleanup({
 
     /** Whether a conversation that is hidden by now is in a ZIP that is there. */
     function revokedBy(rec) {
-        if (!rec.zip || rec.zip.state === "revoked" || !rec.byConversation.length) return false;
+        if (!rec.zip || rec.zip.state === "revoked") return false;
+        const list = rec.byConversation ?? db.getMediaCleanup(rec.id)?.byConversation ?? [];
+        if (!list.length) return false;
         const { known: knows, isHidden } = hidden();
-        return !knows || rec.byConversation.some((c) => isHidden(c.threadId));
+        return !knows || list.some((c) => isHidden(c.threadId));
     }
 
     const dropZip = (rec) => {
         rmSync(zipDir(me, rec.id), { recursive: true, force: true });
         if (rec.zip) rec.zip.parts = [];
+    };
+
+    /** End a ZIP that is not finished: nothing of it stays on the disk, and the next one begins anew. */
+    const quitZip = (rec, state, code = null) => {
+        Object.assign(rec.zip, { state, code, done: none(), next: 0, leftOut: 0, parts: [] });
+        try {
+            dropZip(rec);
+        } catch (e) {
+            log(`[storage] the files of an unfinished ZIP stay until the next sweep: ${e.code ?? e.message}`);
+        }
     };
 
     const zip = (p) => {
@@ -818,12 +901,12 @@ export function createMediaCleanup({
         if (there?.state === "ready" && there.expiresAt > now()) return view(rec);
         free();
         const h = hidden();
-        if (!h.known) throw refuse("HIDDEN_UNKNOWN", "which conversations are hidden was never read here");
+        if (!h.known) throw hiddenUnknown();
         if (rec.byConversation.some((c) => h.isHidden(c.threadId)))
             throw refuse("HIDDEN_CHAT", "a conversation of this choice was hidden meanwhile: check the choice again");
         const goal = what === "lost" ? rec.totals.lost : rec.totals.free;
         if (!goal.items) throw refuse("NOTHING_CHOSEN", "there is nothing to pack in this choice");
-        const goesOn = there && (there.state === "stopped" || there.state === "failed" || there.state === "building");
+        const goesOn = there?.state === "building";
         const left = goal.bytes - (goesOn ? there.done.bytes : 0);
         const r = room(left + goal.items * 600);
         if (!r.ok)
@@ -855,11 +938,7 @@ export function createMediaCleanup({
             "zip",
             "packing stored media",
             (mine) => build(rec, mine),
-            (e) =>
-                Object.assign(rec.zip, {
-                    state: "failed",
-                    code: e.code === "ENOSPC" ? "NO_ROOM" : (e.code ?? "FAILED"),
-                }),
+            (e) => quitZip(rec, "failed", e.code === "ENOSPC" ? "NO_ROOM" : (e.code ?? "FAILED")),
         );
 
     async function build(rec, mine) {
@@ -933,19 +1012,20 @@ export function createMediaCleanup({
                 }
             }
             if (!cacheDb.isDbOpen() || mine.cancelled === LEAVE) return;
-            if (mine.cancelled) {
-                z.state = "stopped";
-            } else {
+            if (!mine.cancelled) {
                 await finish();
                 z.leftOut += left;
                 z.state = "ready";
                 z.expiresAt = now() + ZIP_KEEP_MS;
                 rec.expiresAt = Math.max(rec.expiresAt, z.expiresAt);
+                save(rec);
+                return;
             }
-            save(rec);
         } finally {
             await part?.close();
         }
+        quitZip(rec, "stopped");
+        save(rec);
     }
 
     /** A folder name for each conversation of a list: its name, with the end of its id where two are the same. */
@@ -992,8 +1072,8 @@ export function createMediaCleanup({
                 // Read at its turn: it may have been run since the list was.
                 const rec = live?.id === id ? null : db.getMediaCleanup(id);
                 if (!rec) continue;
-                const revoked = rec.zip?.state === "ready" && revokedBy(rec);
-                if (rec.zip?.state === "ready" && (revoked || rec.zip.expiresAt <= now())) {
+                const revoked = ["ready", "building"].includes(rec.zip?.state) && revokedBy(rec);
+                if (revoked || (rec.zip?.state === "ready" && rec.zip.expiresAt <= now())) {
                     dropZip(rec);
                     rec.zip.state = revoked ? "revoked" : "expired";
                     save(rec);
@@ -1030,7 +1110,21 @@ export function createMediaCleanup({
         zip: (p) => ({ cleanup: zip(p) }),
         stop(p) {
             const rec = known(p.id);
-            if (live?.id === rec.id) live.cancelled = true;
+            if (live?.id === rec.id) {
+                live.cancelled = true;
+                return { cleanup: view(rec) };
+            }
+            // What a process that is gone left at work: it ends here, and nothing goes on with it.
+            const zipping = rec.zip?.state === "building";
+            if (rec.state === "running") {
+                const sums = runSums(rec);
+                Object.assign(rec.run, { endedAt: now(), sums });
+                rec.state = sums.left.items ? "stopped" : "done";
+            } else if (rec.state === "checking") {
+                Object.assign(rec, { state: "failed", code: "STOPPED", error: "the check was stopped" });
+            } else if (!zipping) return { cleanup: view(rec) };
+            if (zipping) quitZip(rec, "stopped");
+            save(rec);
             return { cleanup: view(rec) };
         },
         "zip-drop"(p) {
@@ -1046,9 +1140,9 @@ export function createMediaCleanup({
 
     /** A check that a process left unfinished cannot go on: its files were not all read. */
     const settle = () => {
-        for (const rec of db.listMediaCleanups())
-            if (rec.state === "checking" && live?.id !== rec.id)
-                save(Object.assign(rec, { state: "failed", code: "INTERRUPTED", error: "the check was cut short" }));
+        const cut = { state: "failed", code: "INTERRUPTED", error: "the check was cut short" };
+        for (const { id, state } of db.listMediaCleanups())
+            if (state === "checking" && live?.id !== id) save({ ...db.getMediaCleanup(id), ...cut });
     };
 
     return {
@@ -1060,10 +1154,12 @@ export function createMediaCleanup({
         },
         resume() {
             settle();
-            for (const rec of db.listMediaCleanups()) {
+            for (const { id, state, zip: left } of db.listMediaCleanups()) {
                 if (live) break;
-                if (rec.state === "running") go(rec);
-                else if (rec.zip?.state === "building" && !revokedBy(rec)) pack(rec);
+                if (state !== "running" && left?.state !== "building") continue;
+                const rec = db.getMediaCleanup(id);
+                if (state === "running") go(rec);
+                else if (!revokedBy(rec)) pack(rec);
             }
             void sweep();
             timer = setInterval(() => void sweep(), SWEEP_EVERY_MS);
@@ -1115,6 +1211,7 @@ export async function mediaCleanupHere(ownId, params, { call, mediaRoot, said = 
     const file = getAccountDbPath(String(ownId));
     if (!existsSync(file))
         throw refuse("NO_DATA", "there is no message database for this account here", { status: 404 });
+    if (signal?.aborted) throw refuse("INTERRUPTED", "ended before it began", { status: 503 });
     const reads = READS.includes(params.action) && params.measure !== true;
     if (!reads && !acquireLock(dir))
         throw refuse("ACCOUNT_BUSY", "another process works on this account's data", { status: 503 });

@@ -1301,6 +1301,11 @@ export function registerTools(
                 if (toHidden && !attempt?.accepted) return err(HIDDEN_THREAD);
                 return null;
             };
+            // A repeat under the same `clientId` answers with the first message, which stays what it was: one the owner
+            // typed is his also when the client repeats it without saying so.
+            const ofOwner = (result) =>
+                args[0]?.clientId !== undefined &&
+                idsOfResult(result).ids.some((id) => buffer?.engineIds?.typed?.({ cliMsgId: id }));
             const run = async () => {
                 // Whether Zalo was asked for a message and has not answered: a failure then may have sent it
                 // (`wentOut.unsure`).
@@ -1327,7 +1332,7 @@ export function registerTools(
                               send,
                               SEND_REPLIES,
                           );
-                if (byOwner) return result;
+                if (byOwner || ofOwner(result)) return result;
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
@@ -1339,7 +1344,7 @@ export function registerTools(
                 }
                 return result;
             };
-            return buffer?.agentSends && !byOwner ? buffer.agentSends.track(run) : run();
+            return buffer?.agentSends && !byOwner ? buffer.agentSends.track(run, (r) => !ofOwner(r)) : run();
         };
 
     // The cache's answers for a call naming a message, a poll or a reminder without its conversation.

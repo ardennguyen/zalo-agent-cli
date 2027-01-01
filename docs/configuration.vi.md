@@ -575,7 +575,8 @@ phân công. Điều này đúng cả khi tắt phân công.
 đi cùng `forMsgId`; mọi trường hợp khác bị từ chối (`NOT_A_PERSONS_CREDENTIAL`) và không gửi gì, nên agent không bao giờ
 mạo nhận là chủ được. Tin ứng dụng tự gửi (một thông báo) thì không kèm cờ này và vẫn là `engine`. Văn bản bị tách thành
 nhiều tin là một lần gọi: chỉ tin đầu tới người xử lý, kèm `splitInto` (tổng số tin; phần còn lại nằm trong lịch sử).
-Gửi lại cùng `clientId` thì không gửi gì và không gọi ai. Trong cuộc trò chuyện của Zalo Bot, cờ này không thay đổi gì.
+Gửi lại cùng `clientId` thì không gửi gì và không gọi ai, và tin đầu giữ nguyên là tin của ai, dù lần gửi lại có kèm cờ
+hay không. Trong cuộc trò chuyện của Zalo Bot, cờ này không thay đổi gì.
 
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
 trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ

@@ -83,7 +83,7 @@ function idsOfToolResult(result) {
  * The agents' own sends, so that their echo in My Documents is not handed back to them as a new message.
  *
  * @param {{ttlMs?: number, maxWaitMs?: number, now?: () => number}} [opts]
- * @returns {{track: <T>(run: () => Promise<T>) => Promise<T>, remember: (ids: string[]) => void,
+ * @returns {{track: <T>(run: () => Promise<T>, isAgents?: (result: T) => boolean) => Promise<T>, remember: (ids: string[]) => void,
  *   wasSentByAgent: (msg: {msgId?: unknown, cliMsgId?: unknown}) => Promise<boolean>}}
  */
 export function createAgentSends({ ttlMs = AGENT_SEND_TTL_MS, maxWaitMs = IN_FLIGHT_WAIT_MS, now = Date.now } = {}) {
@@ -104,14 +104,15 @@ export function createAgentSends({ ttlMs = AGENT_SEND_TTL_MS, maxWaitMs = IN_FLI
         remember,
         /**
          * Run one send tool call, and remember the ids its reply names before anyone waiting on it goes on.
+         * `isAgents`: whether the message the reply names is an agent's (a repeat may name one the owner typed).
          */
-        async track(run) {
+        async track(run, isAgents = () => true) {
             let done;
             const settled = new Promise((resolve) => (done = resolve));
             inFlight.add(settled);
             try {
                 const result = await run();
-                remember(idsOfToolResult(result));
+                if (isAgents(result)) remember(idsOfToolResult(result));
                 return result;
             } finally {
                 inFlight.delete(settled);

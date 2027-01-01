@@ -218,6 +218,40 @@ describe("a call the owner types in a chat client", () => {
         assert.deepEqual([r.sent.length, r.got.length], [1, 1]);
     });
 
+    it("a repeat that does not say so again changes nothing: the first message stays the owner's", async () => {
+        for (const [to, text] of [
+            [DM, "#pm once"],
+            [{ threadId: MYDOCS, threadType: "dm" }, "what is on today"],
+        ]) {
+            const r = rig();
+            const args = { ...to, clientId: `said-once-${to.threadId}`, text };
+            const first = JSON.parse((await r.send({ ...args, ...typed })).content[0].text);
+            const again = JSON.parse((await r.send(args)).content[0].text);
+            assert.deepEqual([again.success, again.repeated, again.msgId], [true, true, first.msgId]);
+            assert.equal(r.sentBy.size(), 0);
+            await r.echoes();
+            assert.deepEqual([r.sent.length, r.origins, r.got.length], [1, ["console"], 1]);
+        }
+    });
+
+    it("nor does a repeat that says so make a notice the owner's", async () => {
+        const r = rig();
+        const args = { ...DM, clientId: "notice-once", text: "#pm a notice" };
+        await r.send(args);
+        assert.notEqual((await r.send({ ...args, ...typed })).isError, true);
+        await r.echoes();
+        assert.deepEqual([r.sent.length, r.origins, r.got.length], [1, ["engine"], 0]);
+    });
+
+    it("one refused for the flag goes out once when it is repeated without it, under the same `clientId`", async () => {
+        const r = rig({ credential: OTHER });
+        const args = { ...DM, clientId: "refused-first", text: "#pm x" };
+        assert.match((await r.send({ ...args, ...typed })).content[0].text, /NOT_A_PERSONS_CREDENTIAL/);
+        for (let i = 0; i < 2; i++) assert.notEqual((await r.send(args)).isError, true);
+        await r.echoes();
+        assert.deepEqual([r.sent.length, r.origins, r.got.length], [1, ["engine"], 0]);
+    });
+
     it("is known after a restart, when a catch-up brings it back; the rest of a split text stays out", async () => {
         const r = rig({ accountDir: mkdtempSync(join(SANDBOX_CONFIG_DIR, "owner-typed-")) });
         await r.send({

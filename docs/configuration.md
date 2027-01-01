@@ -574,7 +574,8 @@ carries no `sentBy`. Only a credential in `routing.unmarkedCredentials` that is 
 together with `forMsgId`; any other is refused (`NOT_A_PERSONS_CREDENTIAL`) and nothing is sent, so an agent never passes
 as the owner. What the client sends by itself (a notice) goes without it and stays `engine`. A text that went out as
 several messages is one call: only its first message reaches the responder, with `splitInto` (how many there are; the
-rest is in the history). A repeat under the same `clientId` sends nothing and calls nobody. In a Zalo Bot's conversation it changes nothing.
+rest is in the history). A repeat under the same `clientId` sends nothing and calls nobody, and
+the first message stays what it was, with or without the flag on the repeat. In a Zalo Bot's conversation it changes nothing.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a

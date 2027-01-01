@@ -106,7 +106,10 @@ function rig({ credential = PERSON, agent = null, routing = ROUTING, early = fal
     };
     const tools = new Map();
     registerTools(
-        { registerTool: (name, _meta, handler) => tools.set(name, handler), caller: { credential, ...(agent && { agent }) } },
+        {
+            registerTool: (name, _meta, handler) => tools.set(name, handler),
+            caller: { credential, ...(agent && { agent }) },
+        },
         api,
         {
             read: () => ({ messages: [], cursor: 0 }),

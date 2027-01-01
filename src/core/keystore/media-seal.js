@@ -492,9 +492,14 @@ export async function copyWithNewEnd(file, scope, { from, end, md5 }, { step, st
     const { size, meta, chunks } = src;
     let out;
     let whole = false;
+    let dek;
+    let staticHash;
+    let slotsOffset;
     try {
         if (!(from >= 0) || from + end.length !== size) throw new RangeError("the new end does not fit the file");
         const h = newHeader(s, meta, size);
+        ({ dek, staticHash } = h);
+        slotsOffset = h.bytes.length - 2 * SLOT;
         const hash = createHash("md5");
         out = await open(tmp, "w", 0o600);
         await writeAll(out, h.bytes);
@@ -529,10 +534,12 @@ export async function copyWithNewEnd(file, scope, { from, end, md5 }, { step, st
         try {
             // The salt names one version of a file: whoever wrote it anew gave it another.
             if (mediaFileState(file) !== "sealed" || readMediaHeader(file).meta.salt !== meta.salt) return "changed";
-            // The account may have got new keys during the copy, whose walk did not know it.
-            rewrapMediaFile(tmp, s);
             const fd = openSync(tmp, "r+");
             try {
+                // The account may have got new keys during the copy, whose walk left it out, and the old ones are gone.
+                const now = mediaKey(s);
+                const slot = slotBytes(now.keyId, wrapDek(now.key, dek, staticHash, now.keyId));
+                if (writeSync(fd, slot, 0, SLOT, slotsOffset) !== SLOT) throw new Error("the key slot was cut short");
                 keepTime(fd, statSync(file));
                 fsyncSync(fd);
             } finally {

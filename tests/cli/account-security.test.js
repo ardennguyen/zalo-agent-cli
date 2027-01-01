@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { Database, dbFileState } from "../../src/core/sqlite.js";
 import { runCli } from "../helpers/cli.js";
+import { acquireLock, checkLock, releaseLock } from "../../src/core/lock.js";
 
 const options = { home: SANDBOX_HOME, timeout: 60_000 };
 const OWN = "1000000000000000901";
@@ -97,6 +98,20 @@ describe("account security", () => {
         assert.ok(!r.all.includes("fake-cookie-cli") && !s.all.includes("wrapped"));
     });
 
+    it("rekey refuses, and changes nothing, while another process holds the account", async () => {
+        const dir = join(CONFIG_DIR, "accounts", OWN);
+        const keys = async () => (await json(["account", "security", "status"])).value.keyring.keys.map((k) => k.id);
+        const before = await keys();
+        assert.ok(acquireLock(dir));
+        try {
+            assert.notEqual((await json(["account", "security", "rekey"])).code, 0);
+            assert.ok(checkLock(dir).locked, "the other's lock is left");
+        } finally {
+            releaseLock(dir);
+        }
+        assert.deepEqual(await keys(), before);
+    });
+
     it("rekey re-seals under new keys; provider re-wraps; the login still opens", async () => {
         const before = (await json(["account", "security", "status"])).value.keyring.keys.map((k) => k.id);
         const r = await json(["account", "security", "rekey"]);
@@ -108,6 +123,7 @@ describe("account security", () => {
         ]);
         // The photo's key slot was re-wrapped: sealed, none left under the old key.
         assert.deepEqual(r.value.media, { sealed: 1, staleKey: 0, plaintext: 0, unreadable: 0 });
+        assert.equal(checkLock(join(CONFIG_DIR, "accounts", OWN)).locked, false, "its own hold ends with it");
         const after = (await json(["account", "security", "status"])).value;
         const db = after.files.find((f) => f.kind === "message-database");
         assert.equal(db.currentKey, true);

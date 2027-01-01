@@ -36,6 +36,11 @@ export const MEDIA_INDEX_FILE = "_conversations.json";
  * Whether the media root a stored file lies under is the real one, and not the empty folder a drive that is not mounted
  * leaves in its place: each download run keeps the conversation index there.
  *
+ * A sign, not a proof: a download while the drive is away makes that index anew in the empty folder, and everything else a
+ * download writes there too, so nothing on the disk tells the two apart. The one-time repair asks for an older file as well
+ * (./cloud-tail-repair.js). Opening an old message then fetches its file again, into the empty folder: that one file, and
+ * the one on the drive is there again when the drive is.
+ *
  * @param {string} file - `<root>/<conversation>/<name>`, as the downloader names them
  * @returns {boolean}
  */

@@ -45,7 +45,7 @@ import {
 import { rekeyAccount } from "../../src/core/keystore/index.js";
 import "../../src/core/keystore/stores.js";
 import { walkMedia } from "../../src/core/media-store.js";
-import { folderSize, folderSizeAsync } from "../../src/core/storage-quota.js";
+import { measureUsage, measureUsageAsync } from "../../src/core/storage-quota.js";
 import { scopeOfDir } from "../../src/core/keystore/keyring.js";
 import {
     copyWithNewEnd,
@@ -465,13 +465,18 @@ describe("a crash, a stop, a reader", () => {
         const f = cloudFile(5000);
         const file = a.add("m1", f, f.scrambled);
         const media = join(a.dir, "media");
-        const was = folderSize(media);
+        const was = measureUsage(a.id).media;
+        assert.ok(was > 5000);
         const copy = `${file}.repairing`;
         writeFileSync(copy, readFileSync(file).subarray(0, 900));
         const theirs = join(media, "t1", "my notes.repairing");
         writeFileSync(theirs, "somebody's own");
-        assert.equal(folderSize(media), was);
-        assert.equal(await folderSizeAsync(media), was);
+        // A file somebody uploaded under such a name is theirs, and counts.
+        const uploads = join(a.dir, "uploads");
+        mkdirSync(uploads, { recursive: true });
+        writeFileSync(join(uploads, "notes.repairing"), Buffer.alloc(1024));
+        for (const usage of [measureUsage(a.id), await measureUsageAsync(a.id)])
+            assert.deepEqual([usage.media, usage.uploads], [was, 1024]);
         assert.deepEqual([...walkMedia(media)], [file]);
         assert.ok(existsSync(copy), "one being written is left");
         const old = Date.now() / 1000 - 2 * 86_400;

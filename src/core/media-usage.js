@@ -105,7 +105,7 @@ export function otherMediaRoots(ownId, mediaRoot) {
  * @param {string|null} [o.mediaRoot] - {@link otherMediaRoots}
  * @param {Map<string, {roots: string[], known: boolean}>} o.host - {@link hostMediaRootsSteps}
  * @returns {Array<{dir: string, skipDir?: (dir: string) => boolean, skipFilesOf?: (dir: string) => boolean,
- *   counts?: (account: string|null) => boolean}>} `counts`: absent, every file counts; else it is asked with the
+ *   counts?: (account: string|null) => boolean, skipRepairs: true}>} `counts`: absent, every file counts; else it is asked with the
  *   account a file names (null: none)
  */
 export function mediaWalks(ownId, { mediaRoot, host }) {
@@ -115,10 +115,11 @@ export function mediaWalks(ownId, { mediaRoot, host }) {
     const others = [...host].filter(([other]) => other !== id).map(([, o]) => o);
     const shared = (dir) => others.some((o) => !o.known || o.roots.some((r) => overlap(r, dir)));
     const notAnothers = (account) => account === null || account === id;
-    const walks = [{ dir: own, ...(shared(own) ? { counts: notAnothers } : {}) }];
+    const walks = [{ dir: own, skipRepairs: true, ...(shared(own) ? { counts: notAnothers } : {}) }];
     for (const dir of otherMediaRoots(id, mediaRoot)) {
         walks.push({
             dir,
+            skipRepairs: true,
             // A folder around the account's own one: that tree has its own walk, uploads and databases their own parts.
             skipDir: (d) => fold(d) === fold(own) || inside(d, join(accountDir, "uploads")),
             skipFilesOf: (d) => fold(d) === fold(accountDir),

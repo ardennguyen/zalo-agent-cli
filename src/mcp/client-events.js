@@ -3,7 +3,7 @@
  * by default), added to the live buffer and to nothing else:
  *
  * - every message the account sends itself, on a device or through the engine, as a message marked `isSelf: true` with
- *   its `sentFrom`;
+ *   its `sentFrom` (`device`, `engine`, or `console`: sent through the engine, typed by the owner);
  * - a live reaction, as a system event `reaction` (ids, its `icon`, and `count`, the message's reactions now);
  * - a conversation read or marked unread on another device, as a system event `read_state` (ids only);
  * - someone typing or sending a file, as a system event `typing` (ids only), which is gone after Zalo's own time;

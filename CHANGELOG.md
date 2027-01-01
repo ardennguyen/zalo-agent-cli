@@ -9,7 +9,7 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
-## [4.11.1]
+## [4.11.1] — 2027-01-01
 
 #### Fixed
 
@@ -30,6 +30,11 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A photo, video, GIF, voice message or file no longer shows a file path of the sender's phone as its caption**
   (`/storage/emulated/0/…`), which the phone's copy of a message may carry in that place. Messages stored before are
   corrected once, in the background. A caption with words of its own stays, also when it mentions a path.
+- **A call the owner types in a chat client on this server now reaches the assistant**, as the same words typed on a phone
+  do; until now everything sent through the server counted as the server's own message. The client says so with the new
+  `typedByOwner: true` of `zalo_send_message`. It is taken only from a credential in `routing.unmarkedCredentials` that is
+  bound to no agent, and refused from any other, so an agent never passes as the owner. Such a message has
+  `sentFrom: "console"`, a new value beside `device` and `engine`; without the flag nothing changes.
 
 ## [4.11.0] — 2026-12-31
 

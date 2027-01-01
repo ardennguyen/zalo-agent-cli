@@ -566,7 +566,7 @@ describe("the list of messages done with", () => {
         a.add("m4", f, f.plain, { checksum: null }); // keeps the repair open, and so its list
         await a.run();
         assert.deepEqual([...cacheDb.settledTails([...ids, "m4"])].sort(), ids);
-        cacheDb.markMessageDeleted("m1", { reason: "delete-for-me" });
+        cacheDb.markMessageRecalled("m1", Date.now(), { reason: "delete-for-me" });
         assert.deepEqual([...cacheDb.settledTails(ids)].sort(), ["m2", "m3"]);
         cacheDb.forgetThread("t1");
         assert.equal(cacheDb.settledTails(ids).size, 0);

@@ -17,6 +17,7 @@
  * with them, so an echo that arrives before the send's reply is still recognized.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readSealedJson, scopeOfDir, writeSealedJson } from "../core/keystore/index.js";
@@ -171,17 +172,68 @@ const ENGINE_IDS_SPEC = Object.freeze({ kind: "engine-ids", use: "boot" });
 export const CLI_SEND_WINDOW_MS = 2 * 60_000;
 export const CLI_SEND_WAIT_MS = 3000;
 
+/** The send running now whose words the owner typed in a chat client, and which message of a split text it is at. */
+const typing = new AsyncLocalStorage();
+
+/**
+ * Run a send whose words the account's owner typed in a chat client (`typedByOwner` of zalo_send_message, checked
+ * there): every client id the session gives it meanwhile is noted as the owner's ({@link createEngineIds} `note`),
+ * before its request leaves, so an echo that comes ahead of the send's own answer is known too.
+ *
+ * @template T
+ * @param {() => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+export async function asTypedByOwner(run) {
+    // Closed with the send: what else this context started (a socket, a timer) may send later, and not for the owner.
+    const send = { open: true };
+    try {
+        return await typing.run({ send, part: 0, of: 1 }, run);
+    } finally {
+        send.open = false;
+    }
+}
+
+/**
+ * Run the request of one message of a split text. Only the first may call a responder: one text is one call.
+ *
+ * @template T
+ * @param {number} part - from 0
+ * @param {number} of - how many there are
+ * @param {() => T} run
+ * @returns {T}
+ */
+export function asPart(part, of, run) {
+    const now = typing.getStore();
+    return now ? typing.run({ send: now.send, part, of }, run) : run();
+}
+
+/**
+ * Whether one of the account's own messages may reach the responders: none the engine sent, and of a text the owner
+ * typed in a chat client that was split, only the first message.
+ *
+ * @param {{msgId?: unknown, cliMsgId?: unknown}} msg
+ * @param {"engine"|"device"|"console"} sentFrom - {@link ownMessageOrigin}
+ * @param {ReturnType<typeof createEngineIds>|null} [engineIds]
+ * @returns {boolean}
+ */
+export function mayCall(msg, sentFrom, engineIds = null) {
+    if (sentFrom === "engine") return false;
+    return !(engineIds?.typed?.(msg)?.part > 0);
+}
+
 /**
  * The client ids the engine gave everything it sent (src/zalo/api.js `onClientId`): a message the account sent that
  * carries one of them was sent by the engine (an agent's tool call, a notice, a staff relay), whatever tool or path
  * sent it. Ids another process of the engine on this machine reports (a CLI `msg send` beside the daemon, `/routing`
- * `ownSent`) count the same. Kept sealed in the account folder (`accountDir`), so a restart forgets none.
+ * `ownSent`) count the same. One drawn in {@link asTypedByOwner} is remembered as the owner's, with its place in a split
+ * text (`typed`). Kept sealed in the account folder (`accountDir`), so a restart forgets none.
  *
  * @param {{now?: () => number, ttlMs?: number, max?: number, accountDir?: string|null, writeDelayMs?: number,
  *   cliWindowMs?: number, log?: (line: string) => void}} [o]
  * @returns {{note: (id: unknown) => void, has: (id: unknown) => boolean, noteOther: (ids: unknown) => number,
- *   expecting: () => boolean, waitFor: (ids: unknown[], ms: number) => Promise<boolean>, flush: () => void,
- *   size: () => number}}
+ *   typed: (msg: {msgId?: unknown, cliMsgId?: unknown}) => {part: number, of: number}|null, expecting: () => boolean,
+ *   waitFor: (ids: unknown[], ms: number) => Promise<boolean>, flush: () => void, size: () => number}}
  */
 export function createEngineIds({
     now = Date.now,
@@ -192,7 +244,7 @@ export function createEngineIds({
     cliWindowMs = CLI_SEND_WINDOW_MS,
     log = () => {},
 } = {}) {
-    const ids = new Map(); // id -> until
+    const ids = new Map(); // id -> {until, typed: {part, of}|null}
     const waiters = new Set(); // {ids: Set<string>, done: (found: boolean) => void}
     const file = accountDir ? join(accountDir, ENGINE_IDS_FILE) : null;
     let otherUntil = 0;
@@ -201,8 +253,9 @@ export function createEngineIds({
             const doc = readSealedJson(file, scopeOfDir(accountDir), ENGINE_IDS_SPEC);
             const t = now();
             for (const entry of Array.isArray(doc?.ids) ? doc.ids : []) {
-                const [id, until] = Array.isArray(entry) ? entry : [];
-                if (typeof id === "string" && Number.isFinite(until) && until > t) ids.set(id, until);
+                const [id, until, place] = Array.isArray(entry) ? entry : [];
+                const typed = Array.isArray(place) ? { part: Number(place[0]) || 0, of: Number(place[1]) || 1 } : null;
+                if (typeof id === "string" && Number.isFinite(until) && until > t) ids.set(id, { until, typed });
             }
         } catch (e) {
             log(`[mcp] ${ENGINE_IDS_FILE} cannot be read (${e.message}); starting a new one`);
@@ -216,18 +269,20 @@ export function createEngineIds({
         try {
             if (!existsSync(accountDir)) mkdirSync(accountDir, { recursive: true });
             const t = now();
-            for (const [id, until] of ids) if (until <= t) ids.delete(id);
-            writeSealedJson(file, scopeOfDir(accountDir), ENGINE_IDS_SPEC, { v: 1, ids: [...ids] });
+            for (const [id, e] of ids) if (e.until <= t) ids.delete(id);
+            // An older engine reads the first two of each entry: to it, every one is the engine's.
+            const kept = [...ids].map(([id, e]) => [id, e.until, ...(e.typed ? [[e.typed.part, e.typed.of]] : [])]);
+            writeSealedJson(file, scopeOfDir(accountDir), ENGINE_IDS_SPEC, { v: 1, ids: kept });
         } catch (e) {
             log(`[mcp] ${ENGINE_IDS_FILE} not written: ${e.message}`);
         }
     };
-    const add = (id) => {
+    const add = (id, typed = null) => {
         if (id === undefined || id === null || id === "") return false;
         const key = String(id);
         if (key.length > 64) return false;
         ids.delete(key);
-        ids.set(key, now() + ttlMs);
+        ids.set(key, { until: now() + ttlMs, typed });
         while (ids.size > max) ids.delete(ids.keys().next().value);
         for (const w of [...waiters]) if (w.ids.has(key)) w.done(true);
         if (file && !timer) {
@@ -236,20 +291,24 @@ export function createEngineIds({
         }
         return true;
     };
-    const has = (id) => {
-        if (id === undefined || id === null || id === "") return false;
-        const until = ids.get(String(id));
-        if (!until) return false;
-        if (until <= now()) {
+    const find = (id) => {
+        if (id === undefined || id === null || id === "") return null;
+        const e = ids.get(String(id));
+        if (!e) return null;
+        if (e.until <= now()) {
             ids.delete(String(id));
-            return false;
+            return null;
         }
-        return true;
+        return e;
     };
+    const has = (id) => find(id) !== null;
     return {
         note(id) {
-            add(id);
+            const at = typing.getStore();
+            add(id, at?.send.open ? { part: at.part, of: at.of } : null);
         },
+        /** The place in its text of a message the owner typed in a chat client; null for any other. */
+        typed: (msg) => (find(msg?.cliMsgId) ?? find(msg?.msgId))?.typed ?? null,
         /**
          * Ids another process of the engine sent with (a CLI `msg send` beside the daemon). From now on, for
          * {@link CLI_SEND_WINDOW_MS}, the account's own messages with an id not known yet wait a moment for such a
@@ -297,8 +356,9 @@ export function createEngineIds({
  * Where one of the account's own messages came from (the own-message flag, `sentFrom` on the message): `"engine"`
  * when the engine sent it (an agent through a tool, the router's notices, a staff relay, or another process of the
  * engine on this machine that reported its send: its client id is in {@link createEngineIds}, or a tool reply or the
- * sentBy record named it), else `"device"`: the owner typed it in a Zalo app on his phone, PC or web. Only a `device`
- * message can call a responder or approve anything as the owner.
+ * sentBy record named it); `"console"` when the engine sent it and the owner typed it, in a chat client on this server
+ * ({@link asTypedByOwner}); else `"device"`: the owner typed it in a Zalo app on his phone, PC or web. Only a `device`
+ * or `console` message can call a responder or approve anything as the owner.
  *
  * A message with an id not known yet waits for a report (`waitMs`) only while another process of the engine has
  * reported sends lately; otherwise nothing waits. Not told apart: a program other than this engine sending with the
@@ -310,12 +370,13 @@ export function createEngineIds({
  * @param {ReturnType<typeof createEngineIds>|null} [deps.engineIds]
  * @param {{lookup: (q: {msgId: string}) => object|null}|null} [deps.sentBy]
  * @param {number} [deps.waitMs] - how long an id not known yet waits for another process's report
- * @returns {Promise<"engine"|"device">}
+ * @returns {Promise<"engine"|"device"|"console">}
  */
 export async function ownMessageOrigin(
     msg,
     { agentSends = null, engineIds = null, sentBy = null, waitMs = CLI_SEND_WAIT_MS } = {},
 ) {
+    if (engineIds?.typed?.(msg)) return "console";
     if (engineIds && (engineIds.has(msg?.cliMsgId) || engineIds.has(msg?.msgId))) return "engine";
     if (agentSends && (await agentSends.wasSentByAgent(msg))) return "engine";
     for (const id of [msg?.msgId, msg?.cliMsgId])

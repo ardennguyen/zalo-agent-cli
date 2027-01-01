@@ -1981,20 +1981,24 @@ export function repairDevicePaths({ rows = 200 } = {}) {
     const page = db
         .prepare("SELECT rowid AS at, msgId, text FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
         .all(type, after, rows);
-    const ids = page.filter((r) => isDevicePath(type, r.text)).map((r) => r.msgId);
+    // A file's own ending decides too, and only the whole record has it.
+    const ids = page
+        .filter((r) => (type === "file" ? r.text?.includes("/") : isDevicePath(type, r.text)))
+        .map((r) => r.msgId);
     const read = db.prepare("SELECT type, text, raw_data FROM messages WHERE msgId = ?");
     const write = db.prepare("UPDATE messages SET text = ?, text_norm = ? WHERE msgId = ?");
     db.transaction(() => {
         for (const id of ids) {
             const row = read.get(id);
-            if (!row || !isDevicePath(row.type, row.text)) continue;
             let attachments = [];
             try {
-                attachments = JSON.parse(row.raw_data)?.attachments ?? [];
+                attachments = JSON.parse(row?.raw_data)?.attachments ?? [];
             } catch {
                 // an old record, or none
             }
-            const text = extractSyncText({}, row.type, Array.isArray(attachments) ? attachments : []);
+            if (!Array.isArray(attachments)) attachments = [];
+            if (!row || !isDevicePath(row.type, row.text, attachments[0])) continue;
+            const text = extractSyncText({}, row.type, attachments);
             write.run(text, foldedText(text), id);
         }
         if (page.length === rows) setSyncState(PATHS_CURSOR, JSON.stringify([kind, page.at(-1).at]));

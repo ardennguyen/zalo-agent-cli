@@ -299,23 +299,47 @@ function customMsgText(params) {
 
 /** The kinds that may carry, in the place of a caption, where the file lay on the phone that sent it. */
 export const DEVICE_PATH_TYPES = Object.freeze(["photo", "video", "gif", "voice", "file"]);
-const DEVICE_PATH = /^(?:file:\/\/)?\/(?:storage|sdcard|data|mnt|var|private)\/[^\n]*\.[a-z0-9]{2,5}$/i;
+/** Where a phone keeps its owner's files: its storage and its card. People name folders there, so they have spaces. */
+const SHARED_ROOT = /^\/(?:storage\/emulated\/\d+|storage\/[0-9a-f]{4}-[0-9a-f]{4}|sdcard)\//i;
+/** Where a phone keeps what belongs to an app: no spaces there. */
+const APP_ROOT = /^\/(?:data\/user\/\d+|data\/data|(?:private\/)?var\/mobile)\/\S+$/;
+const PICTURES = ["jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "jxl", "gif", "bmp", "tif", "tiff", "dng"];
+const VIDEOS = ["mp4", "m4v", "mov", "3gp", "3gpp", "mkv", "webm", "avi"];
+/** The endings a file of each kind has; a `file` has its own. */
+const ENDINGS = {
+    photo: new Set(PICTURES),
+    gif: new Set([...PICTURES, ...VIDEOS]),
+    video: new Set(VIDEOS),
+    voice: new Set(["aac", "m4a", "amr", "mp3", "ogg", "opus", "wav", "caf", "3gp"]),
+};
+const endingOf = (name) => /\.([a-z0-9]{1,8})$/i.exec(String(name ?? ""))?.[1].toLowerCase() ?? null;
+/** What no path has and a sentence does: an ending or a mark in the middle with words behind it, or many words at the end. */
+const reads = (path) =>
+    /\.[a-z0-9]{2,5}\s|[,;:!?]\s|\s\/|\/\s|\/\/|[\t\r\n]/i.test(path) || path.split("/").at(-1).split(" ").length > 3;
 
 /**
- * Whether the words of a message are nothing but a file's path on a phone. Zalo never shows one. Words beside a path are
- * somebody's own and make it none.
+ * Whether the words of a message are nothing but a file's path on a phone. Zalo never shows one. What may be somebody's
+ * own words is none: a path of a server or a computer, one with words beside it, one whose ending is not of the kind.
  *
  * @param {string} type
  * @param {unknown} text - also with the kind in front, as a file's title is stored ("[photo] /storage/…")
+ * @param {{fileName?: string, ext?: string}|null} [attachment] - a `file`'s own, whose ending the path must have: a file
+ *   can be of any kind, so without it nothing is said
  * @returns {boolean}
  */
-export function isDevicePath(type, text) {
+export function isDevicePath(type, text, attachment = null) {
     if (!DEVICE_PATH_TYPES.includes(type) || typeof text !== "string") return false;
     const said = text.trim();
     const mark = `[${type}] `;
-    const path = said.startsWith(mark) ? said.slice(mark.length).trim() : said;
-    // At least one folder between the first one and the file.
-    return DEVICE_PATH.test(path) && path.replace(/^file:\/\//i, "").split("/").length > 3;
+    const path = (said.startsWith(mark) ? said.slice(mark.length).trim() : said).replace(/^file:\/\//i, "");
+    if (!(SHARED_ROOT.test(path) || APP_ROOT.test(path)) || reads(path)) return false;
+    const ending = endingOf(path);
+    if (!ending) return false;
+    if (type !== "file") return ENDINGS[type].has(ending);
+    // A name that is itself a path proves nothing.
+    const name = String(attachment?.fileName ?? "");
+    const own = (name.includes("/") ? null : endingOf(name)) ?? (attachment?.ext && endingOf(`.${attachment.ext}`));
+    return ending === own;
 }
 
 /**
@@ -334,9 +358,9 @@ export function isDevicePath(type, text) {
  */
 export function extractSyncText(msg, type, attachments = []) {
     const said = typeof msg?.content === "string" ? msg.content.trim() : "";
-    const content = isDevicePath(type, said) ? "" : said;
     const first = attachments[0] || {};
-    const a = isDevicePath(type, first.title) ? { ...first, title: undefined } : first;
+    const content = isDevicePath(type, said, first) ? "" : said;
+    const a = isDevicePath(type, first.title, first) ? { ...first, title: undefined } : first;
     const params = parseJson(msg?.meta?.attachsList?.[0]?.params) || {};
 
     // A styled message (`action: "rtf"`) is ordinary text whose body Zalo moves

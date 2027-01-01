@@ -358,14 +358,25 @@ describe("a phone's own file path in the place of a caption", () => {
             [3, "photo", `${PATH} is where it lies`, `${PATH} is where it lies`],
             [3, "photo", "/home/a/b.jpg", "/home/a/b.jpg"],
             [3, "photo", "/data/a.jpg", "/data/a.jpg"],
+            [3, "photo", "/private/var/mobile/Media/DCIM/a.jpg", "[photo]"],
+            [3, "photo", "/storage/1A2B-3C4D/DCIM/a.jpg", "[photo]"],
+            [3, "photo", "/sdcard/WhatsApp/Media/WhatsApp Images/a.jpg", "[photo]"],
             [0, "text", PATH, PATH],
         ]) {
             const got = classifySyncMessage(synced(n, n ? { href: PHOTO, params: "{}" } : null, { content: path }));
             assert.deepEqual([got.type, got.text], [kind, text], path);
         }
-        for (const kind of ["photo", "video", "gif", "voice", "file"]) {
-            assert.equal(isDevicePath(kind, PATH), true, kind);
-            assert.equal(isDevicePath(kind, `[${kind}] ${PATH}`), true, kind);
+        for (const [kind, ext] of Object.entries({
+            photo: "jpg",
+            video: "mp4",
+            gif: "gif",
+            voice: "aac",
+            file: "pdf",
+        })) {
+            const path = `/storage/emulated/0/Some folder/a.${ext}`;
+            const own = { fileName: "plan.pdf" };
+            assert.equal(isDevicePath(kind, path, own), true, kind);
+            assert.equal(isDevicePath(kind, `[${kind}] ${path}`, own), true, kind);
         }
         for (const kind of ["text", "link", "sticker", "event"]) assert.equal(isDevicePath(kind, PATH), false, kind);
         const titled = classifyLiveMessage({ msgType: "chat.photo", content: { href: PHOTO, title: PATH } });
@@ -374,13 +385,50 @@ describe("a phone's own file path in the place of a caption", () => {
         assert.match(worded.text, /At sea/);
     });
 
+    it("a path that is no phone's, or reads like somebody's words, is a caption", () => {
+        for (const text of [
+            "/var/log/nginx/error.log",
+            "/mnt/share/plan.pdf",
+            "/data/app/config.json",
+            "/var/www/html/index.php has the bug, see example.com",
+            "/var/www/html/shot.jpg",
+            "/mnt/share/shot.jpg",
+            "/data/app/shot.jpg",
+            "/storage/backup/shot.jpg",
+            "/data/user/0/app.example/my shot.jpg",
+            "/storage/emulated/0/notes.txt",
+            "/storage/emulated/0/a.jpg is like b.jpg",
+            "/storage/emulated/0/a.jpg /storage/emulated/0/b.jpg",
+            "/sdcard/DCIM is full, look at a.jpg",
+            "/sdcard/DCIM has the one they call a.jpg",
+            "/storage/emulated/0/a.jpg\n/storage/emulated/0/b.jpg",
+        ]) {
+            for (const kind of ["photo", "video", "gif", "voice", "file"])
+                assert.equal(isDevicePath(kind, text, { fileName: "other.zip" }), false, `${kind}: ${text}`);
+            const got = classifySyncMessage(synced(3, { href: PHOTO, params: "{}" }, { content: text }));
+            assert.equal(got.text, text);
+        }
+    });
+
+    it("a file's path must end as the file itself does; without its name the words stay", () => {
+        const path = "/storage/emulated/0/Download/plan.pdf";
+        assert.equal(isDevicePath("file", path, { fileName: "Plan B.PDF" }), true);
+        assert.equal(isDevicePath("file", path, { ext: "pdf" }), true);
+        assert.equal(isDevicePath("file", path, { fileName: "plan.docx" }), false);
+        assert.equal(isDevicePath("file", path, { fileName: path }), false);
+        assert.equal(isDevicePath("file", path), false);
+        assert.equal(isDevicePath("video", path), false);
+        assert.equal(isDevicePath("video", PATH), false, "a picture's path under a video");
+    });
+
     it("goes from the rows stored with it, a few at a time and once; nothing else of them changes", () => {
         const raw = { src: "sync-v2", msgType: 3, content: PATH, attachments: [{ kind: "photo", url: PHOTO }] };
         for (let n = 1; n <= 5; n++) stored(n, "photo", raw, { text: PATH, has_attachment: 1 });
         stored(6, "photo", raw, { text: `look: ${PATH}` });
         stored(7, "text", { src: "sync-v2" }, { text: PATH });
-        stored(8, "file", { attachments: [{ kind: "file", fileName: "plan.pdf" }] }, { text: PATH });
-        stored(9, "voice", null, { text: PATH });
+        stored(8, "file", { attachments: [{ kind: "file", fileName: "plan.pdf" }] }, { text: "/sdcard/plan.pdf" });
+        stored(9, "voice", null, { text: "/sdcard/a.aac" });
+        stored(10, "file", { attachments: [{ kind: "file", fileName: "plan.pdf" }] }, { text: PATH });
 
         assert.equal(repairDevicePaths({ rows: 2 }), true);
         assert.deepEqual([row(2).text, row(3).text], ["[photo]", PATH]);
@@ -396,6 +444,7 @@ describe("a phone's own file path in the place of a caption", () => {
         assert.equal(row(7).text, PATH);
         assert.equal(row(8).text, "[file] plan.pdf");
         assert.equal(row(9).text, "[voice]");
+        assert.equal(row(10).text, PATH, "the path of another file is what somebody wrote");
         assert.equal(devicePathsRepaired(), true);
         assert.equal(repairDevicePaths(), false);
         // The search and the rows' own proofs follow the new text.
@@ -403,10 +452,10 @@ describe("a phone's own file path in the place of a caption", () => {
             searchMessages({ query: "emulated" })
                 .map((m) => m.msgId)
                 .sort(),
-            [idOf(6), idOf(7)],
+            [idOf(6), idOf(7), idOf(10)].sort(),
         );
         const proof = verifyMessageRows();
-        assert.deepEqual([proof.ok, proof.bad, proof.missing], [9, 0, 0]);
+        assert.deepEqual([proof.ok, proof.bad, proof.missing], [10, 0, 0]);
     });
 });
 

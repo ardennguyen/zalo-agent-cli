@@ -7,7 +7,7 @@
 import { SANDBOX_CONFIG_DIR, assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { createSentByStore, resolveRouting } from "../../src/mcp/agents.js";
@@ -198,8 +198,9 @@ describe("a call the owner types in a chat client", () => {
 
     it("the caption of a photo calls as a text does", async () => {
         const r = rig();
-        const data = Buffer.from("not really a picture").toString("base64");
-        const reply = await r.send({ ...DM, ...typed, text: "#pm look at this", files: [{ data, name: "a.jpg" }] });
+        const photo = join(mkdtempSync(join(SANDBOX_CONFIG_DIR, "owner-typed-")), "a.jpg");
+        writeFileSync(photo, "not really a picture");
+        const reply = await r.send({ ...DM, ...typed, text: "#pm look at this", files: [photo] });
         assert.notEqual(reply.isError, true, reply.content[0].text);
         await r.echoes();
         assert.deepEqual([r.origins, r.got.map((m) => m.route.to)], [["console"], ["helper"]]);

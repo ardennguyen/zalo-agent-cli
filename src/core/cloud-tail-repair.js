@@ -27,7 +27,8 @@
  *   first pass that missed it;
  * - it could not be read or written: once a day, {@link MOST_FAILED} passes at most.
  *
- * No room on the disk, a stop and a database or keystore that does not answer end no pass: it goes on where it was.
+ * No room on the disk, a stop and a database or keystore that does not answer end no pass: it goes on where it was. What the
+ * database did not answer says nothing about a file, so it never counts as one that could not be written.
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -82,7 +83,8 @@ const noneOpen = () => ({ keyClosed: 0, noChecksum: 0, notListed: 0, away: 0, lo
  * `below`, `running`: the pass under way; `settled`: files, over all passes; `open`: files of the last pass, or of this
  * one so far; `since`: when the first pass began; `key`, `indexAt`: what the pass had; `roots`: of the files
  * `away`, by folder: some of them (`files`), how many were missed beside an index while no older file was found yet
- * (`unproven`), and without an index (`bare`); `copy`: the file a copy is being made of.
+ * (`unproven`), and without an index (`bare`); `told`: by message not done with, how many of its files put right are
+ * counted in `settled` already; `copy`: the file a copy is being made of.
  */
 const freshState = (now) => ({
     below: null,
@@ -94,6 +96,7 @@ const freshState = (now) => ({
     settled: { repaired: 0, right: 0, noMatch: 0 },
     open: noneOpen(),
     roots: {},
+    told: {},
     lostSince: null,
     failedPasses: 0,
     copy: null,
@@ -243,15 +246,26 @@ export async function repairCloudTails({
         sliceStart = performance.now();
     };
 
+    /** Errors of the database, not of the file being worked on. */
+    const ofDatabase = new WeakSet();
+    const ask = (fn) => {
+        try {
+            return fn();
+        } catch (e) {
+            ofDatabase.add(e);
+            throw e;
+        }
+    };
+
     /** The row still has its file: nobody cleaned, replaced or deleted it meanwhile. */
     const stillHeld = ({ msgId, localPath }) => {
-        const row = db.getMessageById(msgId);
+        const row = ask(() => db.getMessageById(msgId));
         return row?.localPath === localPath && !row.mediaPrunedAt;
     };
 
     const rewrite = async (file, row, change, keep) => {
         state.copy = file;
-        keep();
+        ask(keep);
         const copy = await copyWithNewEnd(file, scope, change, { step, stopped });
         if (!copy) return "stopped";
         try {
@@ -279,12 +293,20 @@ export async function repairCloudTails({
                 if (r === "replaced") return "repaired";
                 if (r === "stopped") return r;
             } catch (e) {
-                if (e instanceof KeystoreError) throw e;
+                if (e instanceof KeystoreError || ofDatabase.has(e)) throw e;
                 if (e.code === "ENOSPC") return "noRoom";
                 // Gone meanwhile (looked at again), or not readable or writable.
             }
         }
         return "failed";
+    };
+
+    /** Count the files put right of a message that is looked at again: the next time they are found right. */
+    const tell = (msgId, results) => {
+        const put = results.filter((what) => what === "repaired").length;
+        if (!put) return;
+        state.settled.repaired += put;
+        state.told[msgId] = (state.told[msgId] ?? 0) + put;
     };
 
     /** Count a missing file to its root. */
@@ -343,6 +365,7 @@ export async function repairCloudTails({
                 for (const file of files) {
                     const what = await treat(file, c, keep);
                     if (what === "stopped" || what === "noRoom") {
+                        tell(r.msgId, results);
                         keep();
                         return what;
                     }
@@ -354,10 +377,12 @@ export async function repairCloudTails({
                 if (open.length) {
                     for (const what of open) state.open[what]++;
                     if (open.includes("away")) noteAway(c.row.localPath);
-                    // A file put right is said now; the next pass finds it right.
-                    for (const what of results) if (what === "repaired") state.settled.repaired++;
+                    tell(r.msgId, results);
                 } else if (results.length) {
                     for (const what of results) state.settled[what]++;
+                    const right = results.filter((what) => what === "right").length;
+                    state.settled.right -= Math.min(right, state.told[r.msgId] ?? 0);
+                    delete state.told[r.msgId];
                     done.push(r.msgId);
                 }
             }

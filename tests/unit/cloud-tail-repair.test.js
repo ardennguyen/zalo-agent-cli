@@ -276,6 +276,49 @@ describe("what may still change is no end", () => {
         assert.deepEqual([a.read(bare), a.read(unlisted)], [g.plain, h.plain]);
     });
 
+    it("a database that does not answer is no file that cannot be written: the pass goes on, as often as it takes", async () => {
+        const a = account();
+        const f = cloudFile(5000);
+        const file = a.add("m1", f, f.scrambled);
+        // Held by somebody else whenever the copy of a file is noted.
+        let asked = 0;
+        const held = {
+            ...cacheDb,
+            setSyncState: (key, value) => {
+                if (key === TAILS_AT && JSON.parse(value).copy) {
+                    asked++;
+                    throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" });
+                }
+                return cacheDb.setSyncState(key, value);
+            },
+        };
+        for (let i = 0; i < 4; i++) await assert.rejects(() => a.run({ db: held }), { code: "SQLITE_BUSY" });
+        assert.equal(asked, 4, "asked once a time");
+        const at = JSON.parse(cacheDb.getSyncState(TAILS_AT));
+        assert.deepEqual([at.running, at.failedPasses, at.open], [true, 0, none]);
+        assert.equal(isOver(), false);
+        assert.deepEqual(a.read(file), f.scrambled);
+        const r = await a.run();
+        assert.deepEqual([r.over, r.settled.repaired], [true, 1]);
+        assert.deepEqual(a.read(file), f.plain);
+    });
+
+    it("a message cut short after its first file: that one is counted then, and not again", async () => {
+        const a = account();
+        const f = cloudFile(5000);
+        const file = a.add("10000001", f, f.scrambled);
+        const extra = join(a.dir, "media", "t1", "2023-11-14-22-13_10000001_1_photo.bin");
+        writeSealedMedia(extra, a.scope, { msgId: "10000001", att: 1, mime: "image/jpeg", ext: "bin" }, f.scrambled);
+        let n = 0;
+        const once = () => (n++ ? { ok: false, reason: "disk" } : room());
+        const cut = await a.run({ room: once });
+        assert.deepEqual([cut.noRoom, cut.settled], [true, { repaired: 1, right: 0, noMatch: 0 }]);
+        assert.deepEqual([a.read(file), a.read(extra)], [f.plain, f.scrambled]);
+        const r = await a.run();
+        assert.deepEqual([r.over, r.settled], [true, { repaired: 2, right: 0, noMatch: 0 }]);
+        assert.deepEqual(a.read(extra), f.plain);
+    });
+
     it("no room: nothing is read, the pass waits where it is, as often as it takes", async () => {
         const a = account();
         const f = cloudFile(5000);

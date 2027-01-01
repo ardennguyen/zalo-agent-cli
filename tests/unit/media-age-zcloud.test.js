@@ -14,8 +14,8 @@ import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { constants, createCipheriv, generateKeyPairSync, publicEncrypt, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
@@ -690,7 +690,7 @@ describe("a stored file that is no longer on the disk", () => {
     });
 
     it("a fetch that fails says so, and is not tried again by itself or on a link known as gone", async () => {
-        const { tools, id } = await lost("100000000000000986", { msgId: "m-lost-gone" });
+        const { tools, id, localPath } = await lost("100000000000000986", { msgId: "m-lost-gone" });
         insertMessage({
             ...getMessageById(id),
             raw_data: {
@@ -705,7 +705,21 @@ describe("a stored file that is no longer on the disk", () => {
             assert.doesNotMatch(res.content[0].text, /cached media file is missing/);
             assert.equal(hits["/cdn/gone.jpg"], 1);
         }
-        assert.equal(getMessageById(id).localPath, null);
+        assert.equal(getMessageById(id).localPath, localPath, "a fetch that failed leaves the row as it was");
+        assert.equal(getMessageById(id).mediaGoneAt, null);
+    });
+
+    it("with its drive away nothing is fetched and the row stays; with the drive back the file is read", async () => {
+        const { tools, id, localPath } = await lost("100000000000000990", { msgId: "m-lost-away" });
+        const index = join(dirname(dirname(localPath)), "_conversations.json");
+        renameSync(index, `${index}.away`);
+        const res = await open(tools, id);
+        assert.equal(res.isError, true);
+        assert.equal(hits["/cdn/ok.jpg"], 1);
+        assert.equal(getMessageById(id).localPath, localPath);
+        renameSync(`${index}.away`, index);
+        assert.ok(!(await open(tools, id)).isError);
+        assert.equal(hits["/cdn/ok.jpg"], 2);
     });
 
     it("one with a retention rule's mark, or in a media root that is not there, is left alone", async () => {
@@ -714,6 +728,9 @@ describe("a stored file that is no longer on the disk", () => {
         assert.equal(mediaFileLost(held), true);
         assert.equal(mediaFileLost({ ...held, mediaPrunedAt: NOW }), false);
         assert.equal(mediaFileLost({ ...held, localPath: join(ROOT, "not-mounted", "t1", "x.jpg") }), false);
+        // A mount point without its drive is a folder that is there and empty.
+        const empty = mkdtempSync(join(ROOT, "mount-"));
+        assert.equal(mediaFileLost({ ...held, localPath: join(empty, "t1", "x.jpg") }), false);
         await downloadSyncedMedia({ accountDir: dir, msgIds: [id], dryRun: true });
         assert.equal(getMessageById(id).localPath, localPath, "a dry run writes nothing");
     });

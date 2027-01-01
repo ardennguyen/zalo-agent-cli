@@ -3549,7 +3549,9 @@ export function registerTools(
                         includePruned: Boolean(getMessageById(msgId)?.mediaCleanedBy),
                         mediaRoot: process.env.ZALO_MEDIA_DIR || mediaConfig.downloadDir || undefined,
                     });
-                    localPath = getMessageById(msgId)?.localPath || null;
+                    // A lost file's row keeps its path until a new one is there.
+                    const after = getMessageById(msgId);
+                    localPath = mediaFileLost(after) ? null : after?.localPath || null;
                     // The account keeps no media of this kind (`media.store`): nothing was fetched, on purpose.
                     if (!localPath && stats.notStored) {
                         return err(

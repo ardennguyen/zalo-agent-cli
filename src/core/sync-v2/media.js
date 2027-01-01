@@ -53,6 +53,7 @@ import { CloudKeyError, decryptCloudBlob, importCloudPrivateKey } from "../../za
 import { readSealedJson, writeSealedJson } from "../keystore/index.js";
 import { scopeOfDir } from "../keystore/keyring.js";
 import { mediaFileState, mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
+import { mediaRootThere } from "../media-store.js";
 import { SNIFF_HEAD_BYTES, sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
 import { jpegTwinUrl } from "../../utils/jpeg-twin.js";
@@ -363,7 +364,7 @@ function destPath(baseDir, row, att, ext, index) {
 
 /**
  * Whether a row names a file that is not on the disk any more though nobody removed it on purpose: a clean-up and a
- * retention rule leave no path, or their mark. A media root that is not there as a whole (a drive not mounted) says
+ * retention rule leave no path, or their mark. Where the media root is not the real one (a drive not mounted) that says
  * nothing about one file.
  *
  * @param {object|null} row - a `messages` row
@@ -372,7 +373,7 @@ function destPath(baseDir, row, att, ext, index) {
 export function mediaFileLost(row) {
     if (!row?.localPath || row.mediaPrunedAt) return false;
     try {
-        return mediaFileState(row.localPath) === "absent" && fs.existsSync(dirname(dirname(row.localPath)));
+        return mediaFileState(row.localPath) === "absent" && mediaRootThere(row.localPath);
     } catch {
         return false; // there, and not readable now
     }
@@ -896,17 +897,18 @@ export async function downloadSyncedMedia(opts = {}) {
     const names =
         threadNames || (threadId !== undefined && threadId !== null ? getThreadNamesOf([threadId]) : getThreadNames());
 
-    // Asked for by id, a message whose file got lost is missing it like any other. If the fetch fails it stays so, and
-    // is asked for again only as any missing one is.
-    for (const id of dryRun ? [] : (msgIds ?? [])) {
-        const row = getMessageById(id);
-        if (mediaFileLost(row)) clearMessageLocalPath(row.msgId, null, row.localPath);
-    }
-
     // The queue is read a page at a time, the event loop handed back between pages: thousands of rows (each parsed)
     // read in one go held the loop for seconds on a network volume.
     const wanted = Number.isFinite(limit) && limit >= 0 ? limit : Infinity;
-    const rows = [];
+    // Asked for by id, a message whose file got lost is fetched again. Its row keeps the old path until a new file is
+    // saved: should the old one turn up after all, nothing was lost.
+    const lost = (msgIds ?? []).filter((id) => mediaFileLost(getMessageById(id)));
+    const rows = lost.length
+        ? getAttachmentMessages({
+              ...{ threadId, msgIds: lost, since, until, includePruned },
+              ...{ onlyMissing: false, includeGone: true, limit: Math.min(lost.length, wanted) },
+          })
+        : [];
     let after = null;
     for (;;) {
         const left = wanted - rows.length;

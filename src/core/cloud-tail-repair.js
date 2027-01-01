@@ -19,8 +19,10 @@
  * - the item has no checksum, or the index does not list the file: the index was read to its end after the repair began.
  *   That holds once: a file an old engine fetched from zCloud was listed there, so a whole index without it proves nothing
  *   later either;
- * - the file is not there and its media root is not the real one (./media-store.js `mediaRootThere`, a drive not
- *   mounted): the root is back. Without an end: one look at the root each time;
+ * - the file is not there, and nothing shows that its media root is the real one (a drive not mounted): the root or one
+ *   of its files is back. Without an end: a few looks each time. The root is the real one when it has its index
+ *   (./media-store.js `mediaRootThere`) and the pass finds an older file in it: a download while the drive is away writes
+ *   an index and new files into the empty mount point;
  * - the file is not there though its root is the real one: looked for once a day, and given up {@link LOST_MS} after the
  *   first pass that missed it;
  * - it could not be read or written: once a day, {@link MOST_FAILED} passes at most.
@@ -28,6 +30,7 @@
  * No room on the disk, a stop and a database or keystore that does not answer end no pass: it goes on where it was.
  */
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
 import {
@@ -58,6 +61,10 @@ export const TAILS_AT = "cloudTailsAt";
 /** When the local zCloud index was last read to its end (./cloud-proof.js). */
 const INDEX_AT = "cloudIndexAt";
 const PAGE = 50;
+/** Messages looked up in one go. */
+const LOOK_UP = 10;
+/** Missing files remembered of a root, to tell that it is back. */
+const SAMPLES = 5;
 /** Passes with a file that cannot be read or written after which it is left at that. */
 const MOST_FAILED = 3;
 /** Tries of one file that changes or goes while it is worked on. */
@@ -65,7 +72,7 @@ const TRIES = 3;
 const DAY_MS = 86_400_000;
 /** How long a file that is missing in its real root is looked for. */
 export const LOST_MS = 7 * DAY_MS;
-/** How much later than its files' reading their messages are remembered, at most. */
+/** How often the place in a pass and the messages done with are written down, besides at a stop and after a repair. */
 const SETTLE_MS = 10_000;
 /** The MD5 of the file before it was encrypted. */
 const MD5 = /^[0-9a-f]{32}$/;
@@ -73,8 +80,9 @@ const MD5 = /^[0-9a-f]{32}$/;
 const noneOpen = () => ({ keyClosed: 0, noChecksum: 0, notListed: 0, away: 0, lost: 0, failed: 0 });
 /**
  * `below`, `running`: the pass under way; `settled`: files, over all passes; `open`: files of the last pass, or of this
- * one so far; `since`: when the first pass began; `key`, `indexAt`: what the pass had; `roots`: of the files `away`;
- * `copy`: the file a copy is being made of.
+ * one so far; `since`: when the first pass began; `key`, `indexAt`: what the pass had; `roots`: of the files
+ * `away`, by folder: some of them (`files`), how many were missed beside an index while no older file was found yet
+ * (`unproven`), and without an index (`bare`); `copy`: the file a copy is being made of.
  */
 const freshState = (now) => ({
     below: null,
@@ -85,7 +93,7 @@ const freshState = (now) => ({
     indexAt: 0,
     settled: { repaired: 0, right: 0, noMatch: 0 },
     open: noneOpen(),
-    roots: [],
+    roots: {},
     lostSince: null,
     failedPasses: 0,
     copy: null,
@@ -101,15 +109,23 @@ function readState(db, now) {
 
 const indexWalkedAt = (db) => Number(db.getSyncState(INDEX_AT)) || 0;
 
-/** Whether a pass could say anything new. */
+/** The media root a stored file lies under. */
+const rootOf = (file) => dirname(dirname(file));
+
+/** Whether a root whose files were away may be back. */
+const isBack = ({ files, bare }) => files.some((f) => existsSync(f)) || (bare > 0 && mediaRootThere(files[0]));
+
+/** Whether a pass could say anything new. What {@link isOver} has given up brings none. */
 function passIsDue(state, { db, keyMark, now }) {
     if (state.running || state.passAt === null) return true;
     const { open } = state;
     return (
         (open.keyClosed > 0 && keyMark !== state.key) ||
         (open.noChecksum + open.notListed > 0 && state.indexAt <= state.since && indexWalkedAt(db) > state.since) ||
-        state.roots.some((file) => mediaRootThere(file)) ||
-        (open.lost + open.failed > 0 && now - state.passAt >= DAY_MS)
+        Object.values(state.roots).some(isBack) ||
+        (now - state.passAt >= DAY_MS &&
+            ((open.lost > 0 && state.passAt - state.lostSince < LOST_MS) ||
+                (open.failed > 0 && state.failedPasses < MOST_FAILED)))
     );
 }
 
@@ -203,7 +219,7 @@ export async function repairCloudTails({
     // What a process that died in the middle of a copy left.
     if (state.copy) dropRepairCopy(state.copy);
     if (!state.running) {
-        Object.assign(state, { running: true, below: null, open: noneOpen(), roots: [] });
+        Object.assign(state, { running: true, below: null, open: noneOpen(), roots: {} });
         Object.assign(state, { key: keyMark, indexAt: indexWalkedAt(db) });
     }
     /** Messages done with since the last save. */
@@ -250,16 +266,12 @@ export async function repairCloudTails({
     /** What became of one file: a field of the counts, null for one that is no candidate, or what ends the pass. */
     const treat = async (file, { row, item, encryptKey }, keep) => {
         const hasRoom = (size) =>
-            room(ownId, { mediaRoot: dirname(dirname(file)), addedBytes: size, usedBytes: 0 }).reason !== "disk";
+            room(ownId, { mediaRoot: rootOf(file), addedBytes: size, usedBytes: 0 }).reason !== "disk";
         for (let i = 0; i < TRIES; i++) {
             try {
                 if (!stillHeld(row)) return null;
                 if (mediaFileState(file) === "absent") {
-                    if (file !== row.localPath) return null;
-                    if (mediaRootThere(file)) return "lost";
-                    const root = dirname(dirname(file));
-                    if (!state.roots.some((f) => dirname(dirname(f)) === root)) state.roots.push(file);
-                    return "away";
+                    return file === row.localPath ? "away" : null;
                 }
                 const found = await examine({ file, scope, item, encryptKey, privateKey, hasRoom, step, stopped });
                 if (found === null || typeof found === "string") return found;
@@ -273,6 +285,23 @@ export async function repairCloudTails({
             }
         }
         return "failed";
+    };
+
+    /** Count a missing file to its root. */
+    const noteAway = (file) => {
+        const root = (state.roots[rootOf(file)] ??= { files: [], unproven: 0, bare: 0 });
+        if (root.files.length < SAMPLES) root.files.push(file);
+        root[mediaRootThere(file) ? "unproven" : "bare"]++;
+    };
+
+    /** A file that is there proves its root for the newer ones missed in it: those are lost, not away. */
+    const proveRoot = (file) => {
+        const root = state.roots[rootOf(file)];
+        if (!root?.unproven || !existsSync(file)) return;
+        state.open.away -= root.unproven;
+        state.open.lost += root.unproven;
+        root.unproven = 0;
+        if (!root.bare) delete state.roots[rootOf(file)];
     };
 
     /** The zCloud item a row's file may have come from, when it is of the kind that was opened wrongly. */
@@ -289,16 +318,24 @@ export async function repairCloudTails({
 
     /**
      * @param {Array<object>} rows
-     * @param {object|null} [openBefore] - for the rows without a date: they have no place in the pass, so one cut short
-     *   among them counts them all anew, from these
+     * @param {{open: object, roots: object}|null} [before] - for the rows without a date: they have no place in the
+     *   pass, so one cut short among them counts them all anew, from these
      * @returns {Promise<"stopped"|"noRoom"|null>} what cut it short
      */
-    const page = async (rows, openBefore = null) => {
-        const keep = () => save(openBefore ? { open: openBefore } : {});
-        const settled = db.settledTails(rows.map((r) => r.msgId));
-        const items = db.readTogether(() => rows.map((r) => (settled.has(String(r.msgId)) ? null : itemOf(r))));
+    const page = async (rows, before = null) => {
+        const keep = () => save(before ?? {});
+        let items = [];
         for (const [i, r] of rows.entries()) {
-            const c = items[i];
+            if (i % LOOK_UP === 0) {
+                const some = rows.slice(i, i + LOOK_UP);
+                items = db.readTogether(() => {
+                    const settled = db.settledTails(some.map((x) => x.msgId));
+                    return some.map((x) => (settled.has(String(x.msgId)) ? null : itemOf(x)));
+                });
+            }
+            const c = items[i % LOOK_UP];
+            proveRoot(r.localPath);
+            let repaired = false;
             if (c === "notListed") state.open.notListed++;
             else if (c) {
                 const files = [c.row.localPath, ...(await extrasOf(c.row)).filter((f) => !isHdCopy(f))];
@@ -311,10 +348,12 @@ export async function repairCloudTails({
                     }
                     if (what !== null) results.push(what);
                 }
+                repaired = results.includes("repaired");
                 // A message with a file still open is looked at again as a whole, and counted then.
                 const open = results.filter((what) => what in state.open);
                 if (open.length) {
                     for (const what of open) state.open[what]++;
+                    if (open.includes("away")) noteAway(c.row.localPath);
                     // A file put right is said now; the next pass finds it right.
                     for (const what of results) if (what === "repaired") state.settled.repaired++;
                 } else if (results.length) {
@@ -322,13 +361,15 @@ export async function repairCloudTails({
                     done.push(r.msgId);
                 }
             }
-            if (!openBefore) state.below = { timestamp: r.timestamp, r: r.r };
-            if (performance.now() - savedAt > SETTLE_MS) keep();
+            if (!before) state.below = { timestamp: r.timestamp, r: r.r };
+            if (repaired || performance.now() - savedAt > SETTLE_MS) keep();
             await step();
-            if (stopped()) break;
+            if (stopped()) {
+                keep();
+                return "stopped";
+            }
         }
-        keep();
-        return stopped() ? "stopped" : null;
+        return null;
     };
     const result = (more) => ({
         ...{ finished: false, over: false, noRoom: false, settled: state.settled, open: state.open },
@@ -336,16 +377,15 @@ export async function repairCloudTails({
     });
 
     for (;;) {
-        if (stopped()) return result();
         const rows = db.storedMediaNewestFirst({ below: state.below, limit: PAGE });
         if (!rows.length) break;
         const why = await page(rows);
         if (why) return result({ noRoom: why === "noRoom" });
     }
     const undated = db.undatedMedia();
-    const openBefore = structuredClone(state.open);
+    const before = structuredClone({ open: state.open, roots: state.roots });
     for (let at = 0; at < undated.length; at += PAGE) {
-        const why = await page(undated.slice(at, at + PAGE), openBefore);
+        const why = await page(undated.slice(at, at + PAGE), before);
         if (why) return result({ noRoom: why === "noRoom" });
     }
 
@@ -370,7 +410,7 @@ function reportOf({ settled: s, open: o, over }) {
         [o.keyClosed, "need another cloud key"],
         [o.noChecksum, "have no checksum in the zCloud index"],
         [o.notListed, "are not in the zCloud index"],
-        [o.away, "are on a drive that is not there"],
+        [o.away, "are missing with no sign of their drive"],
         [o.lost, "are missing"],
         [o.failed, "could not be read or written"],
     ].filter(([n]) => n);

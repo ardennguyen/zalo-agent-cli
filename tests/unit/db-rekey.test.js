@@ -7,6 +7,7 @@
 import { assertSandboxed } from "../helpers/sandbox.js";
 import { describe, it, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { CONFIG_DIR, getAccountDbPath, getAccountDir } from "../../src/core/credentials.js";
@@ -14,6 +15,7 @@ import { Database, dbFileState, openDatabase } from "../../src/core/sqlite.js";
 import { closeDb, initDb, insertMessage } from "../../src/core/db.js";
 import { getDataKey, onRekey, readKeyring, rekeyAccount } from "../../src/core/keystore/index.js";
 import { lockAll } from "../../src/core/keystore/keyring.js";
+import { acquireLock, checkLock, releaseLock } from "../../src/core/lock.js";
 import { fullSecurityStatus, rekeyStores } from "../../src/core/keystore/stores.js";
 
 let n = 0;
@@ -85,6 +87,37 @@ describe("rekey re-encrypts the message database", () => {
         // Also from a fresh process's view (no key cached in memory).
         lockAll();
         assert.equal(count(file), 7);
+    });
+
+    it("killed part way, its hold is no live one: the next daemon gets the account and opens everything", () => {
+        const id = freshId();
+        const file = cache(id, 4);
+        const src = (path) => JSON.stringify(new URL(`../../src/core/${path}`, import.meta.url).href);
+        // New keys are made, the database is under the new one, and the old ones are not dropped yet.
+        const script = `
+            import { acquireLock } from ${src("lock.js")};
+            import { onRekey, rekeyAccount } from ${src("keystore/index.js")};
+            import ${src("keystore/stores.js")};
+            onRekey(() => process.kill(process.pid, "SIGKILL"));
+            if (!acquireLock(${JSON.stringify(getAccountDir(id))})) process.exit(3);
+            rekeyAccount(${JSON.stringify(id)});
+            process.exit(4);`;
+        const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8" });
+        assert.ok(![0, 3, 4].includes(r.status), r.stderr);
+        assert.ok(readKeyring(getAccountDir(id)).retired.length > 0);
+
+        lockAll();
+        const dir = getAccountDir(id);
+        assert.equal(checkLock(dir).locked, false);
+        assert.ok(acquireLock(dir));
+        try {
+            assert.equal(count(file), 4);
+        } finally {
+            releaseLock(dir);
+        }
+        rekeyAccount(id);
+        assert.deepEqual(readKeyring(dir).retired, []);
+        assert.equal(count(file), 4);
     });
 
     it("the handler is idempotent: a database already under the current key is left alone", () => {

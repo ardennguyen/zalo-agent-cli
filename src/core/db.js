@@ -2021,8 +2021,12 @@ export function repairDevicePaths({ rows = 200 } = {}) {
  */
 export function settledTails(msgIds) {
     if (!db) throw new Error("Database not initialized");
-    const read = db.prepare("SELECT 1 FROM cloud_tails_settled WHERE msgId = ?");
-    return new Set(msgIds.map(String).filter((id) => read.get(id)));
+    return new Set(
+        db
+            .prepare("SELECT msgId FROM cloud_tails_settled WHERE msgId IN (SELECT value FROM json_each(?))")
+            .pluck()
+            .all(JSON.stringify(msgIds.map(String))),
+    );
 }
 
 /** Remember messages the repair of zCloud files is done with. @param {string[]} msgIds */
@@ -4269,6 +4273,9 @@ export function forgetThread(threadId) {
             )
             .all(id, id)
             .map((r) => String(r.localPath));
+        db.prepare(
+            "DELETE FROM cloud_tails_settled WHERE msgId IN (SELECT msgId FROM messages WHERE threadId = ?)",
+        ).run(id);
         run("messages", "DELETE FROM messages WHERE threadId = ?");
         run("reactions", "DELETE FROM reactions WHERE threadId = ?");
         run("boardItems", "DELETE FROM board_items WHERE threadId = ?");
@@ -5118,6 +5125,7 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
                     "ON CONFLICT(msgId) DO UPDATE SET removedAt = excluded.removedAt",
             ).run(String(msgId), thread, cliMsgId === undefined || cliMsgId === null ? null : String(cliMsgId), at2);
             db.prepare("DELETE FROM reactions WHERE msgId = ?").run(String(msgId));
+            db.prepare("DELETE FROM cloud_tails_settled WHERE msgId = ?").run(String(msgId));
             return db.prepare("DELETE FROM messages WHERE msgId = ?").run(String(msgId)).changes;
         })();
         return { changes, localPath: row.localPath || null, originalType: row.type, missing: false, removed: true };

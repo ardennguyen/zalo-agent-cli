@@ -826,13 +826,15 @@ export const isRepairCopy = (name) => name.endsWith(REPAIRING);
 export const dropRepairCopy = (file) => rmSync(file + REPAIRING, { force: true });
 
 /**
- * Remove a repair copy that is a dead process's by its age; one in the making is written to all the time.
+ * Remove a repair copy that is a dead process's by its age; one in the making is written to all the time. Only a sealed
+ * file is ours: a media root may be a folder of somebody's own.
  *
  * @param {string} copy - its own path
  */
 export function sweepRepairCopy(copy) {
     try {
-        if (Date.now() - statSync(copy).mtimeMs > REPAIR_COPY_MS) rmSync(copy, { force: true });
+        if (Date.now() - statSync(copy).mtimeMs > REPAIR_COPY_MS && mediaFileState(copy) === "sealed")
+            rmSync(copy, { force: true });
     } catch {
         /* gone, or the next walk */
     }

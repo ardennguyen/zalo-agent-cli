@@ -311,6 +311,7 @@ describe("what may still change is no end", () => {
     it("a file missing in its real root is looked for a week, then given up; one no row points at is nobody's", async () => {
         const a = account();
         const f = cloudFile(5000);
+        a.add("m0", f, f.plain);
         rmSync(a.add("m1", f, f.scrambled));
         const first = Date.now();
         for (const [at, over] of [
@@ -327,6 +328,26 @@ describe("what may still change is no end", () => {
         cacheDb.clearMessageLocalPath("m1", null);
         const r = await b.run();
         assert.deepEqual([r.open, r.over], [none, true]);
+    });
+
+    it("an index and new files in an empty mount point do not make it the drive: the older files are away", async () => {
+        const a = account();
+        const f = cloudFile(5000);
+        const files = ["m1", "m2"].map((id) => a.add(id, f, f.scrambled));
+        const media = join(a.dir, "media");
+        renameSync(media, `${media}-away`);
+        const late = a.add("m3", f, f.plain);
+        writeFileSync(a.index, "{}");
+        for (const days of [0, 100]) {
+            const r = await a.run({ now: () => Date.now() + days * DAY });
+            assert.deepEqual([r.over, r.open], [false, { ...none, away: 2 }]);
+        }
+        renameSync(late, join(`${media}-away`, "t1", "m3.bin"));
+        rmSync(media, { recursive: true });
+        renameSync(`${media}-away`, media);
+        const r = await a.run();
+        assert.deepEqual([r.over, r.settled], [true, { repaired: 2, right: 1, noMatch: 0 }]);
+        for (const file of files) assert.deepEqual(a.read(file), f.plain);
     });
 
     it("a file that cannot be read ends it after three passes", async () => {
@@ -403,15 +424,18 @@ describe("a crash, a stop, a reader", () => {
         const media = join(a.dir, "media");
         const was = folderSize(media);
         const copy = `${file}.repairing`;
-        writeFileSync(copy, "x".repeat(900));
+        writeFileSync(copy, readFileSync(file).subarray(0, 900));
+        const theirs = join(media, "t1", "my notes.repairing");
+        writeFileSync(theirs, "somebody's own");
         assert.equal(folderSize(media), was);
         assert.equal(await folderSizeAsync(media), was);
         assert.deepEqual([...walkMedia(media)], [file]);
         assert.ok(existsSync(copy), "one being written is left");
         const old = Date.now() / 1000 - 2 * 86_400;
-        utimesSync(copy, old, old);
+        for (const x of [copy, theirs]) utimesSync(x, old, old);
         assert.deepEqual([...walkMedia(media)], [file]);
         assert.equal(existsSync(copy), false);
+        assert.ok(existsSync(theirs), "one that is not sealed is not ours");
     });
 
     it("a reader during the copy leaves it alone, and the swap waits for its turn only then", async () => {
@@ -532,6 +556,23 @@ describe("a crash, a stop, a reader", () => {
     });
 });
 
+describe("the list of messages done with", () => {
+    it("forgets a conversation's with it, and a deleted message's", async () => {
+        const a = account();
+        walked(-DAY);
+        const f = cloudFile(5000);
+        const ids = ["m1", "m2", "m3"];
+        for (const id of ids) a.add(id, f, f.plain);
+        a.add("m4", f, f.plain, { checksum: null }); // keeps the repair open, and so its list
+        await a.run();
+        assert.deepEqual([...cacheDb.settledTails([...ids, "m4"])].sort(), ids);
+        cacheDb.markMessageDeleted("m1", { reason: "delete-for-me" });
+        assert.deepEqual([...cacheDb.settledTails(ids)].sort(), ["m2", "m3"]);
+        cacheDb.forgetThread("t1");
+        assert.equal(cacheDb.settledTails(ids).size, 0);
+    });
+});
+
 describe("beside a daemon", () => {
     const quick = { firstDelayMs: 1, retryMs: 5, restMs: 1, room };
 
@@ -605,5 +646,45 @@ describe("beside a daemon", () => {
         }
         assert.deepEqual(a.read(file), f.plain);
         assert.equal(lines.length, 2);
+    });
+
+    it("one file waiting for a key beside one given up: no pass a day for ever", async () => {
+        for (const [missing, passes] of [
+            [false, 3],
+            [true, 8],
+        ]) {
+            const a = account();
+            const f = cloudFile(5000);
+            const torn = a.add("m1", f, f.scrambled);
+            writeFileSync(torn, readFileSync(torn).subarray(0, 3000));
+            a.add("m2", f, f.scrambled);
+            if (missing) rmSync(a.add("m3", f, f.scrambled));
+            const other = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey;
+            const privateKeyPkcs8Base64 = other.export({ format: "der", type: "pkcs8" }).toString("base64");
+            const first = Date.now();
+            let clock = first;
+            let asked = 0;
+            const job = startCloudTailRepair({
+                ...quick,
+                ownId: a.id,
+                now: () => clock,
+                loadKey: () => (asked++, { savedAt: 1, privateKeyPkcs8Base64 }),
+            });
+            const seen = new Set();
+            try {
+                for (let day = 0; day < 12; day++) {
+                    clock = first + day * DAY;
+                    // The look under way may have the old time; the one after it is over when the third begins.
+                    const from = asked;
+                    await until(() => asked >= from + 3);
+                    seen.add(JSON.parse(cacheDb.getSyncState(TAILS_AT)).passAt);
+                }
+            } finally {
+                job.stop();
+            }
+            assert.equal(seen.size, passes);
+            assert.equal(isOver(), false, "the key may still come");
+            cacheDb.closeDb();
+        }
     });
 });

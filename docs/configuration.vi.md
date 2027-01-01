@@ -457,7 +457,9 @@ hồi); chưa có gì được phân công hay bị từ chối, và mọi ngư�
 - **`unmarkedCredentials`** (4.1.0; danh sách tối đa 50, mặc định rỗng): khi bật `aiMarkRequired`, các thông tin
   xác thực mà con người hoặc chính dịch vụ dùng để viết, theo dạng `credential` của agent; văn bản của chúng giữ như khi
   không có `aiMarkRequired`. Một client OAuth bao gồm các lần cấp quyền của nó, trừ lần đăng nhập cho địa chỉ riêng của
-  một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản.
+  một agent (ghi `connector:<slug>` của nó). Trong policy đang chạy, chỉ đặt được ở policy riêng của tài khoản. Chỉ ghi
+  kết nối mà con người dùng để viết: kết nối đó cũng gửi được lời chủ tự gõ (`typedByOwner`, 4.11.1), và lời đó gọi agent
+  như chính chủ gọi.
 - **`powers`** (4.2.0; tùy chọn): agent được tự làm những gì. Nó chỉ thu hẹp những gì quy tắc Hành vi và chế độ xác nhận
   của tài khoản cho; agent không có mục này, và kết nối chưa gắn agent, không bị giới hạn ở đây.
 

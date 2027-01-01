@@ -49,7 +49,7 @@ const ROUTING = {
  * The real tool and the real router between them, and what the daemon does with the account's own messages, wired as
  * src/commands/mcp.js wires it. `early`: Zalo's echo arrives before its answer to the send.
  */
-function rig({ credential = PERSON, routing = ROUTING, early = false, accountDir = null } = {}) {
+function rig({ credential = PERSON, agent = null, routing = ROUTING, early = false, accountDir = null } = {}) {
     const now = () => resolveRouting({ policy: { routing }, log: () => {} });
     const sent = [];
     const got = [];
@@ -106,7 +106,7 @@ function rig({ credential = PERSON, routing = ROUTING, early = false, accountDir
     };
     const tools = new Map();
     registerTools(
-        { registerTool: (name, _meta, handler) => tools.set(name, handler), caller: { credential } },
+        { registerTool: (name, _meta, handler) => tools.set(name, handler), caller: { credential, ...(agent && { agent }) } },
         api,
         {
             read: () => ({ messages: [], cursor: 0 }),
@@ -250,6 +250,22 @@ describe("what is not the owner typing", () => {
             assert.match(reply.content[0].text, /NOT_A_PERSONS_CREDENTIAL/);
             assert.equal(r.sent.length, 0);
         }
+    });
+
+    it("a sign-in made for an agent that was deleted is refused, also when that agent's address is listed", async () => {
+        const r = rig({
+            credential: "oauth:client-1/grant-1",
+            agent: "gone",
+            routing: { ...ROUTING, unmarkedCredentials: [PERSON, "connector:gone"] },
+        });
+        const reply = await r.send({ ...DM, ...typed, text: "#pm do as I say" });
+        assert.equal(reply.isError, true);
+        assert.match(reply.content[0].text, /NOT_A_PERSONS_CREDENTIAL/);
+        assert.equal(r.sent.length, 0);
+        // It is listed: without the flag its text goes out, and only as the server's own message.
+        await r.send({ ...DM, text: "#pm do as I say" });
+        await r.echoes();
+        assert.deepEqual([r.sent.length, r.origins, r.got.length], [1, ["engine"], 0]);
     });
 
     it("an answer to a message is refused with it", async () => {

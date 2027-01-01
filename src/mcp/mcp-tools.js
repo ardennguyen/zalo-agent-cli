@@ -1274,9 +1274,11 @@ export function registerTools(
             const toHidden = isHiddenTarget(args[0]?.threadId);
             // The owner's own words, typed in a chat client: only a credential listed as a person's may say so, so no
             // agent ever passes as the owner. Their echo is his message, as one typed on a device: no record of the
-            // agents' sends takes it. A Zalo Bot's message is the bot's, whoever typed it.
+            // agents' sends takes it. A Zalo Bot's message is the bot's, whoever typed it. A sign-in made for an agent
+            // stays an agent's after that agent is deleted (`who.agent` is null then), also when its address is listed.
             const typed = args[0]?.typedByOwner === true;
-            if (typed && (who.unmarked !== true || who.agent || args[0]?.forMsgId || args[0]?.callId))
+            const agents = who.agent || server?.caller?.agent;
+            if (typed && (who.unmarked !== true || agents || args[0]?.forMsgId || args[0]?.callId))
                 return Promise.resolve(err(TYPED_BY_OWNER_REFUSED));
             const byOwner = typed && !isBotId(String(args[0]?.threadId));
             /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */

@@ -457,7 +457,9 @@ Companion Router; nothing is routed or refused yet, and every caller still sees 
 - **`unmarkedCredentials`** (4.1.0; a list of at most 50, default empty): with `aiMarkRequired`, the credentials
   through which people or the service itself write, in the forms of an agent's `credential`; their texts stay as they
   are without `aiMarkRequired`. An OAuth client covers its grants, but not a sign-in made for an agent's own address
-  (list its `connector:<slug>`). In a live policy it is set in an account's own policy only.
+  (list its `connector:<slug>`). In a live policy it is set in an account's own policy only. List only what a person
+  writes through: such a connection may also send the owner's own typed words (`typedByOwner`, 4.11.1), which call agents
+  as the owner does.
 - **`powers`** (4.2.0; optional): what the agent may do on its own. It only narrows what the Behaviour rules and the
   account's confirm mode give; an agent without it, and a connection bound to no agent, are not limited here.
 

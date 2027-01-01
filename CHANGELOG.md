@@ -19,6 +19,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   without asking Zalo for anything, and puts the end right. A file is changed only when the checksum zCloud gave for it
   proves the result; every other file stays as it is. It needs the account's stored cloud key and waits for one. The log
   says at the end how many files were checked and repaired.
+- **A stored file that is no longer on the disk is fetched again when its message is opened** (`zalo_view_media`, and
+  `sync-media --msg`) instead of "the cached media file is missing" each time. One that somebody cleaned or a retention
+  rule removed is treated as before.
 
 ## [4.11.0] — 2026-12-31
 

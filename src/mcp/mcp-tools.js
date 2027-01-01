@@ -51,6 +51,7 @@ import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
 import {
     downloadSyncedMedia,
+    mediaFileLost,
     DOWNLOADABLE_KINDS,
     fetchJpegTwin,
     fetchThumb,
@@ -3529,7 +3530,8 @@ export function registerTools(
                     };
                 }
 
-                let localPath = row?.localPath || null;
+                // A file that got lost is fetched again, once per opening, as one that was never fetched.
+                let localPath = mediaFileLost(row) ? null : row?.localPath || null;
                 if (!localPath) {
                     // The downloader uses the account's stored cloud key on its own (zCloud for an old file the index
                     // lists, else the CDN at any age). This tool never takes a key as input.

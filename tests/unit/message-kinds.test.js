@@ -33,6 +33,7 @@ import {
     classifySyncMessage,
     isDevicePath,
     isUpdateMessage,
+    shownFileName,
     liveEndOf,
 } from "../../src/zalo/transfer-sync/message-types.js";
 import { createClientEvents } from "../../src/mcp/client-events.js";
@@ -401,6 +402,8 @@ describe("a phone's own file path in the place of a caption", () => {
             "/storage/emulated/0/a.jpg /storage/emulated/0/b.jpg",
             "/sdcard/DCIM is full, look at a.jpg",
             "/sdcard/DCIM has the one they call a.jpg",
+            "/sdcard/DCIM contains a.jpg",
+            "/sdcard/DCIM has a1.jpg",
             "/storage/emulated/0/a.jpg\n/storage/emulated/0/b.jpg",
         ]) {
             for (const kind of ["photo", "video", "gif", "voice", "file"])
@@ -408,6 +411,32 @@ describe("a phone's own file path in the place of a caption", () => {
             const got = classifySyncMessage(synced(3, { href: PHOTO, params: "{}" }, { content: text }));
             assert.equal(got.text, text);
         }
+    });
+
+    it("a name of several words, and folders of several, are a path still", () => {
+        for (const path of ["IMG 0001.jpg", "My photo.jpg", "Photo 2026 01.jpg", "My Photos/Summer at sea/a b.jpg"])
+            assert.equal(isDevicePath("photo", `/sdcard/${path}`), true, path);
+    });
+
+    it("a file named by the phone's path shows its bare name, and the record keeps what came", () => {
+        const long = "/storage/emulated/0/Zalo files/Plan for the new year 2027.pdf";
+        for (const [path, name, params] of [
+            ["/sdcard/Download/plan.pdf", "plan.pdf", '{"fileExt":"pdf"}'],
+            ["/sdcard/Download/plan.pdf", "plan.pdf", "{}"],
+            [long, "Plan for the new year 2027.pdf", "{}"],
+            ["/mnt/share/plan.pdf", "/mnt/share/plan.pdf", "{}"],
+        ]) {
+            const href = "https://files.invalid/x";
+            for (const content of ["", path]) {
+                const got = classifySyncMessage(synced(22, { href, title: path, params }, { content }));
+                if (!content || name !== path) assert.equal(got.text, `[file] ${name}`);
+                assert.equal(got.attachments[0].fileName, path);
+            }
+            const now = classifyLiveMessage({ msgType: "share.file", content: { href, title: path, params } });
+            assert.equal(now.text, `[file] ${name}`);
+        }
+        assert.equal(shownFileName("a/b.pdf"), "a/b.pdf");
+        assert.equal(shownFileName(undefined), null);
     });
 
     it("a file's path must end as the file itself does; without its name the words stay", () => {
@@ -427,6 +456,10 @@ describe("a phone's own file path in the place of a caption", () => {
         stored(6, "photo", raw, { text: `look: ${PATH}` });
         stored(7, "text", { src: "sync-v2" }, { text: PATH });
         stored(8, "file", { attachments: [{ kind: "file", fileName: "plan.pdf" }] }, { text: "/sdcard/plan.pdf" });
+        const named = "/sdcard/Download/Plan for the new year.pdf";
+        const own = { attachments: [{ kind: "file", fileName: named }] };
+        stored(11, "file", own, { text: `[file] ${named}` });
+        stored(12, "file", own, { text: `see ${named}` });
         stored(9, "voice", null, { text: "/sdcard/a.aac" });
         stored(10, "file", { attachments: [{ kind: "file", fileName: "plan.pdf" }] }, { text: PATH });
 
@@ -444,6 +477,9 @@ describe("a phone's own file path in the place of a caption", () => {
         assert.equal(row(7).text, PATH);
         assert.equal(row(8).text, "[file] plan.pdf");
         assert.equal(row(9).text, "[voice]");
+        assert.equal(row(11).text, "[file] Plan for the new year.pdf");
+        assert.equal(parseRawData(row(11).raw_data).attachments[0].fileName, named, "the record keeps the path");
+        assert.equal(row(12).text, `see ${named}`);
         assert.equal(row(10).text, PATH, "the path of another file is what somebody wrote");
         assert.equal(devicePathsRepaired(), true);
         assert.equal(repairDevicePaths(), false);
@@ -455,7 +491,7 @@ describe("a phone's own file path in the place of a caption", () => {
             [idOf(6), idOf(7), idOf(10)].sort(),
         );
         const proof = verifyMessageRows();
-        assert.deepEqual([proof.ok, proof.bad, proof.missing], [10, 0, 0]);
+        assert.deepEqual([proof.ok, proof.bad, proof.missing], [12, 0, 0]);
     });
 });
 

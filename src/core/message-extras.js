@@ -19,6 +19,7 @@ import { motionField } from "./sticker-motion.js";
 import { starredAt } from "./stars.js";
 import { jpegTwinUrl } from "../utils/jpeg-twin.js";
 import { preParse } from "../zalo/kernel/json-ids.js";
+import { shownFileName } from "../zalo/transfer-sync/message-types.js";
 
 /** Kinds whose size a reader wants before it fetches them. */
 const SIZED_KINDS = new Set(["file", "video", "audio"]);
@@ -373,7 +374,7 @@ function keptUntil(sentAt, size) {
  */
 function fileOf(att, params, sentAt) {
     const ext = textOf(att.ext ?? params.fileExt)?.toLowerCase() ?? null;
-    const title = textOf(att.fileName ?? att.title);
+    const title = shownFileName(textOf(att.fileName ?? att.title));
     const name = title && ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
     const until = keptUntil(sentAt, att.size ?? params.fileSize);
     return { name, ext, url: webUrl(att.url), keptUntil: until, ...(Number(params.fType) === 2 && { folder: true }) };

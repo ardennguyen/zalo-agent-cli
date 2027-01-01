@@ -313,9 +313,45 @@ const ENDINGS = {
     voice: new Set(["aac", "m4a", "amr", "mp3", "ogg", "opus", "wav", "caf", "3gp"]),
 };
 const endingOf = (name) => /\.([a-z0-9]{1,8})$/i.exec(String(name ?? ""))?.[1].toLowerCase() ?? null;
-/** What no path has and a sentence does: an ending or a mark in the middle with words behind it, or many words at the end. */
-const reads = (path) =>
-    /\.[a-z0-9]{2,5}\s|[,;:!?]\s|\s\/|\/\s|\/\/|[\t\r\n]/i.test(path) || path.split("/").at(-1).split(" ").length > 3;
+/**
+ * What no path has and a sentence does: an ending or a mark in the middle with words behind it, or words at the end. A
+ * name of three words or more is one only when all but one behind the first are numbers ("IMG 0001.jpg"): "DCIM contains
+ * a.jpg" may be somebody's words, and a path shown is better than words lost.
+ */
+const reads = (path) => {
+    if (/\.[a-z0-9]{2,5}\s|[,;:!?]\s|\s\/|\/\s|\/\/|[\t\r\n]/i.test(path)) return true;
+    const [, ...more] = path
+        .slice(path.lastIndexOf("/") + 1)
+        .replace(/\.[^.]*$/, "")
+        .split(" ");
+    return more.length > 2 || more.filter((word) => /\p{L}/u.test(word)).length > 1;
+};
+
+/**
+ * A file's name as people see it: a phone may give where the file lay on it in place of the name.
+ *
+ * @param {unknown} name
+ * @returns {string|null}
+ */
+export function shownFileName(name) {
+    if (typeof name !== "string" || !name) return null;
+    const path = name.trim().replace(/^file:\/\//i, "");
+    if (!SHARED_ROOT.test(path) && !APP_ROOT.test(path)) return name;
+    return path.slice(path.lastIndexOf("/") + 1) || name;
+}
+
+/**
+ * Whether the stored text of a file is its own name with the phone's folders in front.
+ *
+ * @param {string} type
+ * @param {unknown} text - also with the kind in front
+ * @param {{fileName?: string}|null} [attachment]
+ * @returns {boolean}
+ */
+export function isPathName(type, text, attachment = null) {
+    const name = attachment?.fileName;
+    return type === "file" && shownFileName(name) !== (name ?? null) && (text === name || text === `[file] ${name}`);
+}
 
 /**
  * Whether the words of a message are nothing but a file's path on a phone. Zalo never shows one. What may be somebody's
@@ -359,7 +395,7 @@ export function isDevicePath(type, text, attachment = null) {
 export function extractSyncText(msg, type, attachments = []) {
     const said = typeof msg?.content === "string" ? msg.content.trim() : "";
     const first = attachments[0] || {};
-    const content = isDevicePath(type, said, first) ? "" : said;
+    const content = isDevicePath(type, said, first) || isPathName(type, said, first) ? "" : said;
     const a = isDevicePath(type, first.title, first) ? { ...first, title: undefined } : first;
     const params = parseJson(msg?.meta?.attachsList?.[0]?.params) || {};
 
@@ -385,7 +421,7 @@ export function extractSyncText(msg, type, attachments = []) {
         case "live_video":
             return a.title ? `[live video] ${a.title}` : "[live video]";
         case "file":
-            return a.fileName ? `[file] ${a.fileName}` : "[file]";
+            return a.fileName ? `[file] ${shownFileName(a.fileName)}` : "[file]";
         case "photo":
         case "video":
         case "gif":

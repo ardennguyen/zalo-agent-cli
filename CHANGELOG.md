@@ -29,7 +29,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   the keys that are about to go: that daemon says the account is in use and exits.
 - **A photo, video, GIF, voice message or file no longer shows a file path of the sender's phone as its caption**
   (`/storage/emulated/0/…`), which the phone's copy of a message may carry in that place. Messages stored before are
-  corrected once, in the background. A caption with words of its own stays, also when it mentions a path.
+  corrected once, in the background. A caption with words of its own stays, also when it mentions a path. A file whose name
+  is such a path shows its name only.
 - **A call the owner types in a chat client on this server now reaches the assistant**, as the same words typed on a phone
   do; until now everything sent through the server counted as the server's own message. The client says so with the new
   `typedByOwner: true` of `zalo_send_message`. It is taken only from a credential in `routing.unmarkedCredentials` that is

@@ -12,6 +12,7 @@ import {
     classifyStored,
     extractSyncText,
     isDevicePath,
+    isPathName,
     liveEndOf,
 } from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
@@ -1999,7 +2000,8 @@ export function repairDevicePaths({ rows = 200 } = {}) {
                 // an old record, or none
             }
             if (!Array.isArray(attachments)) attachments = [];
-            if (!row || !isDevicePath(row.type, row.text, attachments[0])) continue;
+            const [first] = attachments;
+            if (!row || !(isDevicePath(row.type, row.text, first) || isPathName(row.type, row.text, first))) continue;
             const text = extractSyncText({}, row.type, attachments);
             write.run(text, foldedText(text), id);
         }

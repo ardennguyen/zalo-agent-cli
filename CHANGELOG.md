@@ -9,6 +9,17 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.11.1]
+
+#### Fixed
+
+- **Files fetched from zCloud by 3.0.2 to 4.0.x were damaged at their end, and are now repaired.** Those versions scrambled
+  the last bytes (fewer than 4096) of photos, videos, files and voice messages that came from zCloud in its block-by-block
+  kind; 4.1.0 stopped that for new files only. The daemon now goes through the stored files once, in the background and
+  without asking Zalo for anything, and puts the end right. A file is changed only when the checksum zCloud gave for it
+  proves the result; every other file stays as it is. It needs the account's stored cloud key and waits for one. The log
+  says at the end how many files were checked and repaired.
+
 ## [4.11.0] — 2026-12-31
 
 #### Security

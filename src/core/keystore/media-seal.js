@@ -28,11 +28,13 @@ import {
     existsSync,
     fstatSync,
     fsyncSync,
+    futimesSync,
     mkdirSync,
     openSync,
     readSync,
     renameSync,
     rmSync,
+    statSync,
     writeSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
@@ -419,6 +421,84 @@ export function sealMedia(scope, meta, plaintext) {
  */
 export function writeSealedMedia(file, scope, meta, plaintext) {
     writeFileAtomic(file, sealMedia(scope, meta, plaintext));
+}
+
+/** Chunks written between two flushes, so that the last one is short. */
+const FLUSH_EVERY = 64;
+
+/**
+ * Put other bytes at the end of a sealed file, its size and header fields unchanged, as steps of one 64 KiB chunk
+ * (run to the end, or ended with `return()`). The whole file is sealed again under a key of its own beside the old one
+ * (`.sealing`), checked and renamed over it: a reader or a crash sees the old file or the new one. The file's time
+ * stays, so a list that names the file by size and time still means it.
+ *
+ * @param {string} file
+ * @param {string|{id: string, dir: string}} scope
+ * @param {{from: number, end: Buffer, md5: string}} change - `end` replaces the plaintext from `from` to its end;
+ *   `md5`: what the whole plaintext must be then, else nothing is changed
+ * @returns {Generator<undefined, "replaced"|"changed">} `changed`: the file went or was replaced meanwhile, and is left
+ * @throws {SealError|KeystoreError}
+ */
+export function* replaceMediaEndSteps(file, scope, { from, end, md5 }) {
+    const s = asScope(scope);
+    const src = openMedia(file, s);
+    const tmp = file + SEALING;
+    let out;
+    try {
+        const { size, meta } = src;
+        if (!(from >= 0) || from + end.length !== size) throw new RangeError("the new end does not fit the file");
+        const was = statSync(file);
+        const h = newHeader(s, meta, size);
+        const hash = createHash("md5");
+        out = openSync(tmp, "w", 0o600);
+        writeAll(out, h.bytes);
+        const n = chunkCount(size);
+        for (let i = 0; i < n; i++) {
+            const at = i * MEDIA_CHUNK;
+            const plain = src.read(at, Math.min(size, at + MEDIA_CHUNK) - 1);
+            if (at + plain.length > from) end.copy(plain, Math.max(0, from - at), Math.max(0, at - from));
+            hash.update(plain);
+            writeAll(out, encryptChunk(h.dek, h.staticHash, i, i === n - 1, plain));
+            if (i % FLUSH_EVERY === FLUSH_EVERY - 1) fsyncSync(out);
+            yield;
+        }
+        if (hash.digest("hex") !== md5) throw new SealError("the new end does not make the file expected", "MISMATCH");
+        fsyncSync(out);
+        keepTime(out, was);
+        fsyncSync(out);
+        closeSync(out);
+        out = undefined;
+        const check = openMedia(tmp, s);
+        try {
+            check.read(0, Math.min(size, MEDIA_CHUNK) - 1);
+            check.read(size - 1, size - 1);
+        } finally {
+            check.close();
+        }
+        // From here to the rename nothing else runs in this process: a rekey or a removal came before it or comes after.
+        rewrapMediaFile(tmp, s);
+        src.close();
+        if (mediaFileState(file) !== "sealed" || readMediaHeader(file).meta.salt !== meta.salt) return "changed";
+        renameSync(tmp, file);
+        return "replaced";
+    } finally {
+        if (out !== undefined) closeSync(out);
+        src.close();
+        rmSync(tmp, { force: true });
+    }
+}
+
+/** Give a file another's time, to the last digit `mtimeMs` shows: seconds as a number can miss it by one. */
+function keepTime(fd, { atimeMs, mtimeMs }) {
+    for (const off of [0, 1, -1, 2, -2, 3, -3]) {
+        futimesSync(fd, atimeMs / 1000, mtimeMs / 1000 + off * 1e-7);
+        if (fstatSync(fd).mtimeMs === mtimeMs) return;
+    }
+}
+
+/** Write all of `bytes`: one call may take fewer. */
+function writeAll(fd, bytes) {
+    for (let at = 0; at < bytes.length;) at += writeSync(fd, bytes, at);
 }
 
 /**

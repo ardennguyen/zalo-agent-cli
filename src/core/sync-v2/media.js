@@ -43,7 +43,7 @@ import {
     markMediaGone,
     clearMediaGone,
 } from "../db.js";
-import { lookupCloudBackup, messageZKey } from "./zcloud.js";
+import { cloudEncryptInfo, lookupCloudBackup, messageZKey } from "./zcloud.js";
 import { pastCdnWindow } from "./media-age.js";
 import { STORE_SLICE_MS, yieldLoop } from "./slices.js";
 import { createDownloadFetch } from "../../zalo/download-fetch.js";
@@ -634,16 +634,7 @@ async function bounded(task, timeoutMs, runSignal) {
  *   {ok: false, aborted?: boolean, code: string, reason: string}>}
  */
 async function fetchFromCloud({ item, cloudConversation, cloud, timeoutMs, signal }) {
-    let raw = {};
-    try {
-        raw = JSON.parse(item?.raw_data || "{}");
-    } catch {
-        raw = {};
-    }
-    const fromRow = item?.encryptKey
-        ? { encryptKey: item.encryptKey, algoVersion: item.algoVersion ?? undefined }
-        : null;
-    const encryptInfo = raw.encryptInfo ? { algoVersion: item?.algoVersion ?? undefined, ...raw.encryptInfo } : fromRow;
+    const encryptInfo = cloudEncryptInfo(item);
     const encrypted = !cloudConversation && Boolean(encryptInfo?.encryptKey);
     if (encrypted && !cloud.privateKey) {
         return { ok: false, code: "cloud-no-key", reason: "zCloud: encrypted, and no cloud key was given" };

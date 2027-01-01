@@ -123,7 +123,8 @@ describe("account security", () => {
         ]);
         // The photo's key slot was re-wrapped: sealed, none left under the old key.
         assert.deepEqual(r.value.media, { sealed: 1, staleKey: 0, plaintext: 0, unreadable: 0 });
-        assert.equal(checkLock(join(CONFIG_DIR, "accounts", OWN)).locked, false, "its own hold ends with it");
+        // The file itself: one left behind by a process that ended counts as no lock.
+        assert.equal(existsSync(join(CONFIG_DIR, "accounts", OWN, "daemon.lock")), false, "its own hold ends with it");
         const after = (await json(["account", "security", "status"])).value;
         const db = after.files.find((f) => f.kind === "message-database");
         assert.equal(db.currentKey, true);

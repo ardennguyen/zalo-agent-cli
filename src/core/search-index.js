@@ -15,6 +15,7 @@
 import { Worker } from "node:worker_threads";
 import {
     configureSearchIndex,
+    devicePathsRepaired,
     ensureSearchIndex,
     galleryIndexReady,
     isDbOpen,
@@ -69,6 +70,7 @@ export function startSearchIndexBuilder({
     const othersDone = () =>
         queueIndexReady() &&
         messageKindsRepaired() &&
+        devicePathsRepaired() &&
         storedOpaqueIdsNoted() &&
         stickerIndexReady() &&
         galleryIndexReady();
@@ -147,6 +149,8 @@ export function startSearchIndexBuilder({
             waited = true;
         } else if (m?.kindsError) {
             log(`[db] messages stored under an old kind could not be corrected (${m.kindsError})`);
+        } else if (m?.pathsError) {
+            log(`[db] phone paths stored as captions could not be taken out (${m.pathsError})`);
         } else if (m?.idsReady) {
             wantStoredIds();
         } else if (m?.idsError) {

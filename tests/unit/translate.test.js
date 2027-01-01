@@ -224,7 +224,9 @@ describe("translating one message", () => {
         await callRead(h.api, "translate", { msgId: photo("Our new office") });
         assert.equal(sent(h.calls[0]).msg.text, "Our new office");
         const empty = store({ type: "photo", text: "[Hình ảnh]" }, { content: "[Hình ảnh]" });
-        await assert.rejects(callRead(h.api, "translate", { msgId: empty }), refused("TRANSLATE_NOT_POSSIBLE"));
+        const path = store({ type: "photo", text: "[photo]" }, { content: "/storage/emulated/0/DCIM/a.jpg" });
+        for (const msgId of [empty, path])
+            await assert.rejects(callRead(h.api, "translate", { msgId }), refused("TRANSLATE_NOT_POSSIBLE"));
         assert.equal(h.calls.length, 1);
     });
 

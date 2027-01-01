@@ -297,6 +297,27 @@ function customMsgText(params) {
     return fillTemplate(template, systemEventArgs(source, params));
 }
 
+/** The kinds that may carry, in the place of a caption, where the file lay on the phone that sent it. */
+export const DEVICE_PATH_TYPES = Object.freeze(["photo", "video", "gif", "voice", "file"]);
+const DEVICE_PATH = /^(?:file:\/\/)?\/(?:storage|sdcard|data|mnt|var|private)\/[^\n]*\.[a-z0-9]{2,5}$/i;
+
+/**
+ * Whether the words of a message are nothing but a file's path on a phone. Zalo never shows one. Words beside a path are
+ * somebody's own and make it none.
+ *
+ * @param {string} type
+ * @param {unknown} text - also with the kind in front, as a file's title is stored ("[photo] /storage/…")
+ * @returns {boolean}
+ */
+export function isDevicePath(type, text) {
+    if (!DEVICE_PATH_TYPES.includes(type) || typeof text !== "string") return false;
+    const said = text.trim();
+    const mark = `[${type}] `;
+    const path = said.startsWith(mark) ? said.slice(mark.length).trim() : said;
+    // At least one folder between the first one and the file.
+    return DEVICE_PATH.test(path) && path.replace(/^file:\/\//i, "").split("/").length > 3;
+}
+
 /**
  * Best-effort human-readable text for a synced message.
  *
@@ -312,8 +333,10 @@ function customMsgText(params) {
  * @returns {string}
  */
 export function extractSyncText(msg, type, attachments = []) {
-    const content = typeof msg?.content === "string" ? msg.content.trim() : "";
-    const a = attachments[0] || {};
+    const said = typeof msg?.content === "string" ? msg.content.trim() : "";
+    const content = isDevicePath(type, said) ? "" : said;
+    const first = attachments[0] || {};
+    const a = isDevicePath(type, first.title) ? { ...first, title: undefined } : first;
     const params = parseJson(msg?.meta?.attachsList?.[0]?.params) || {};
 
     // A styled message (`action: "rtf"`) is ordinary text whose body Zalo moves
@@ -547,7 +570,7 @@ export function classifyLiveMessage(data) {
             ? { attachsList: [{ params: JSON.stringify(attachments[0].params) }] }
             : {};
     const text =
-        typeof content === "string"
+        typeof content === "string" && !isDevicePath(type, content)
             ? content.trim()
             : extractSyncText({ content: "", meta: liveMeta }, type, attachments) || `[${type}]`;
 

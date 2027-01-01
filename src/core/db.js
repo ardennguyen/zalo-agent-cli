@@ -6,7 +6,14 @@ import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
-import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
+import {
+    DEVICE_PATH_TYPES,
+    OUTDATED_TYPES,
+    classifyStored,
+    extractSyncText,
+    isDevicePath,
+    liveEndOf,
+} from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { OPAQUE_ID, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -1950,6 +1957,54 @@ export function repairMessageKinds({ rows = 100 } = {}) {
         }
     }).immediate();
     return !messageKindsRepaired();
+}
+
+const PATHS_REPAIRED = "devicePathsRepaired";
+const PATHS_CURSOR = "devicePathsAt";
+
+/** Whether the phone paths stored as captions were taken out. */
+export const devicePathsRepaired = () => Boolean(db) && getSyncState(PATHS_REPAIRED) === "1";
+
+/**
+ * Take a phone's own file path out of the text of the photos, videos, voice messages and files stored with one
+ * (`isDevicePath`), a step at a time and once, as {@link repairMessageKinds} does: one kind after the other by the index of
+ * the kinds, each step one short transaction. The record (`raw_data`) keeps what the phone sent.
+ *
+ * @param {{rows?: number}} [o] - messages of one step
+ * @returns {boolean} whether more is to do
+ */
+export function repairDevicePaths({ rows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (devicePathsRepaired()) return false;
+    const [kind, after] = JSON.parse(getSyncState(PATHS_CURSOR) ?? "[0,0]");
+    const type = DEVICE_PATH_TYPES[kind] ?? null;
+    const page = db
+        .prepare("SELECT rowid AS at, msgId, text FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(type, after, rows);
+    const ids = page.filter((r) => isDevicePath(type, r.text)).map((r) => r.msgId);
+    const read = db.prepare("SELECT type, text, raw_data FROM messages WHERE msgId = ?");
+    const write = db.prepare("UPDATE messages SET text = ?, text_norm = ? WHERE msgId = ?");
+    db.transaction(() => {
+        for (const id of ids) {
+            const row = read.get(id);
+            if (!row || !isDevicePath(row.type, row.text)) continue;
+            let attachments = [];
+            try {
+                attachments = JSON.parse(row.raw_data)?.attachments ?? [];
+            } catch {
+                // an old record, or none
+            }
+            const text = extractSyncText({}, row.type, Array.isArray(attachments) ? attachments : []);
+            write.run(text, foldedText(text), id);
+        }
+        if (page.length === rows) setSyncState(PATHS_CURSOR, JSON.stringify([kind, page.at(-1).at]));
+        else if (kind + 1 < DEVICE_PATH_TYPES.length) setSyncState(PATHS_CURSOR, JSON.stringify([kind + 1, 0]));
+        else {
+            setSyncState(PATHS_REPAIRED, "1");
+            clearSyncState(PATHS_CURSOR);
+        }
+    }).immediate();
+    return !devicePathsRepaired();
 }
 
 /** Remember that a message was stored without its text. */

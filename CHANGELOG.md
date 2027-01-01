@@ -22,6 +22,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - **A stored file that is no longer on the disk is fetched again when its message is opened** (`zalo_view_media`, and
   `sync-media --msg`) instead of "the cached media file is missing" each time. One that somebody cleaned or a retention
   rule removed is treated as before.
+- **A photo, video, GIF, voice message or file no longer shows a file path of the sender's phone as its caption**
+  (`/storage/emulated/0/…`), which the phone's copy of a message may carry in that place. Messages stored before are
+  corrected once, in the background. A caption with words of its own stays, also when it mentions a path.
 
 ## [4.11.0] — 2026-12-31
 

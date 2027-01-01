@@ -910,7 +910,7 @@ export async function linkForCachedMessage({
     if (!row) throw new Error("that message is not in the local cache");
     if (hidden?.isHidden(row.threadId)) throw new Error("that message is in a hidden chat");
     if (!row.localPath || mediaFileState(row.localPath) === "absent") {
-        throw new Error(`message ${row.msgId} has no downloaded media (zalo-agent sync-media -T ${row.threadId})`);
+        throw new Error(`message ${row.msgId} has no downloaded media (zalo-agent sync-media --msg ${row.msgId})`);
     }
     const out = await deliverCachedMedia({
         mode: "link",

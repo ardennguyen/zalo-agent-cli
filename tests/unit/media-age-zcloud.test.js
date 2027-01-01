@@ -14,8 +14,8 @@ import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { constants, createCipheriv, generateKeyPairSync, publicEncrypt, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import {
@@ -32,7 +32,7 @@ import {
     upsertCloudItem,
     upsertThread,
 } from "../../src/core/db.js";
-import { OLD_NO_ANSWER_RETRY_WAITS, downloadSyncedMedia } from "../../src/core/sync-v2/media.js";
+import { OLD_NO_ANSWER_RETRY_WAITS, downloadSyncedMedia, mediaFileLost } from "../../src/core/sync-v2/media.js";
 import {
     BIG_FILE_BYTES,
     BIG_FILE_KEEP_MS,
@@ -663,6 +663,76 @@ describe("zalo_view_media and a file somebody had cleaned", () => {
         await tools.get("zalo_view_media").handler({ msgId: id, open: false });
         assert.equal(getMessageById(id).localPath, null);
         assert.ok(getMessageById(id).mediaPrunedAt);
+    });
+});
+
+describe("a stored file that is no longer on the disk", () => {
+    const open = (tools, msgId) => tools.get("zalo_view_media").handler({ msgId, open: false });
+    /** A message whose file was fetched and then lost. */
+    const lost = async (ID, o) => {
+        const tools = viewTools(ID);
+        const id = row({ daysAgo: 2, ...o });
+        await open(tools, id);
+        const { localPath } = getMessageById(id);
+        assert.ok(existsSync(localPath));
+        rmSync(localPath);
+        return { tools, id, localPath };
+    };
+
+    it("is fetched once when its message is opened, and then read from the disk", async () => {
+        const { tools, id, localPath } = await lost("100000000000000984", { msgId: "m-lost" });
+        const res = await open(tools, id);
+        assert.ok(!res.isError, res.content[0].text);
+        assert.ok(existsSync(localPath));
+        assert.equal(hits["/cdn/ok.jpg"], 2);
+        await open(tools, id);
+        assert.equal(hits["/cdn/ok.jpg"], 2);
+    });
+
+    it("a fetch that fails says so, and is not tried again by itself or on a link known as gone", async () => {
+        const { tools, id, localPath } = await lost("100000000000000986", { msgId: "m-lost-gone" });
+        insertMessage({
+            ...getMessageById(id),
+            raw_data: {
+                src: "sync-v2",
+                cliMsgId: `c-${id}`,
+                attachments: [{ kind: "photo", url: `${base}/cdn/gone.jpg?m=${id}` }],
+            },
+        });
+        for (let i = 0; i < 2; i++) {
+            const res = await open(tools, id);
+            assert.equal(res.isError, true);
+            assert.doesNotMatch(res.content[0].text, /cached media file is missing/);
+            assert.equal(hits["/cdn/gone.jpg"], 1);
+        }
+        assert.equal(getMessageById(id).localPath, localPath, "a fetch that failed leaves the row as it was");
+        assert.equal(getMessageById(id).mediaGoneAt, null);
+    });
+
+    it("with its drive away nothing is fetched and the row stays; with the drive back the file is read", async () => {
+        const { tools, id, localPath } = await lost("100000000000000990", { msgId: "m-lost-away" });
+        const index = join(dirname(dirname(localPath)), "_conversations.json");
+        renameSync(index, `${index}.away`);
+        const res = await open(tools, id);
+        assert.equal(res.isError, true);
+        assert.equal(hits["/cdn/ok.jpg"], 1);
+        assert.equal(getMessageById(id).localPath, localPath);
+        renameSync(`${index}.away`, index);
+        assert.ok(!(await open(tools, id)).isError);
+        assert.equal(hits["/cdn/ok.jpg"], 2);
+    });
+
+    it("one with a retention rule's mark, or in a media root that is not there, is left alone", async () => {
+        const { id, localPath } = await lost("100000000000000988", { msgId: "m-lost-not" });
+        const held = getMessageById(id);
+        assert.equal(mediaFileLost(held), true);
+        assert.equal(mediaFileLost({ ...held, mediaPrunedAt: NOW }), false);
+        assert.equal(mediaFileLost({ ...held, localPath: join(ROOT, "not-mounted", "t1", "x.jpg") }), false);
+        // A mount point without its drive is a folder that is there and empty.
+        const empty = mkdtempSync(join(ROOT, "mount-"));
+        assert.equal(mediaFileLost({ ...held, localPath: join(empty, "t1", "x.jpg") }), false);
+        await downloadSyncedMedia({ accountDir: dir, msgIds: [id], dryRun: true });
+        assert.equal(getMessageById(id).localPath, localPath, "a dry run writes nothing");
     });
 });
 

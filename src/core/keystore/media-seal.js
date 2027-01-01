@@ -28,11 +28,13 @@ import {
     existsSync,
     fstatSync,
     fsyncSync,
+    futimesSync,
     mkdirSync,
     openSync,
     readSync,
     renameSync,
     rmSync,
+    statSync,
     writeSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
@@ -63,6 +65,10 @@ const EMPTY_KID = Buffer.alloc(KID);
 /** Suffixes of an in-place seal that stopped part way (see {@link recoverMediaFile}). */
 const SEALING = ".sealing";
 const PLAINTEXT_OLD = ".plaintext-old";
+/** Suffix of the copy {@link copyWithNewEnd} makes: another one, since every reader removes the `.sealing` of its file. */
+const REPAIRING = ".repairing";
+/** A copy nobody has written to for this long is of a process that died. */
+const REPAIR_COPY_MS = 86_400_000;
 
 const asScope = (s) =>
     typeof s === "string" ? scopeOfDir(resolve(s)) : { id: String(s.id), dir: resolve(String(s.dir)) };
@@ -119,6 +125,18 @@ function readAt(fd, len, pos) {
         got += n;
     }
     return got === len ? buf : buf.subarray(0, got);
+}
+
+/** {@link readAt} with async calls. */
+async function readAtAsync(handle, len, pos) {
+    const buf = Buffer.alloc(len);
+    let got = 0;
+    while (got < len) {
+        const { bytesRead } = await handle.read(buf, got, len - got, pos + got);
+        if (bytesRead === 0) break;
+        got += bytesRead;
+    }
+    return buf.subarray(0, got);
 }
 
 const cutShort = () => new SealError("a sealed media file is cut short", "BAD_HEADER");
@@ -210,17 +228,7 @@ export function readMediaHeader(file) {
  */
 export async function mediaFileMeta(file) {
     const handle = await open(file, "r");
-    /** {@link readAt} with async calls. */
-    const read = async (len, pos) => {
-        const buf = Buffer.alloc(len);
-        let got = 0;
-        while (got < len) {
-            const { bytesRead } = await handle.read(buf, got, len - got, pos + got);
-            if (bytesRead === 0) break;
-            got += bytesRead;
-        }
-        return buf.subarray(0, got);
-    };
+    const read = (len, pos) => readAtAsync(handle, len, pos);
     try {
         // One read holds the whole header of nearly every file: it is asked of each file in a shared folder.
         const head = await read(4096, 0);
@@ -419,6 +427,144 @@ export function sealMedia(scope, meta, plaintext) {
  */
 export function writeSealedMedia(file, scope, meta, plaintext) {
     writeFileAtomic(file, sealMedia(scope, meta, plaintext));
+}
+
+/**
+ * {@link openMedia} with async reads, for work in the background: one chunk at a time. It changes nothing on the disk, and
+ * a plaintext file is none to it.
+ *
+ * @param {string} file
+ * @param {string|{id: string, dir: string}} scope
+ * @returns {Promise<{size: number, meta: object, chunks: number, chunk: (i: number) => Promise<Buffer>,
+ *   close: () => Promise<void>}>} `chunk`: the plaintext of chunk `i` ({@link MEDIA_CHUNK} bytes, the last one fewer)
+ * @throws {SealError|KeystoreError}
+ */
+export async function openMediaAsync(file, scope) {
+    const s = asScope(scope);
+    const handle = await open(file, "r");
+    try {
+        const h = headerOf(handle.fd);
+        checkExpect(h.meta, s);
+        const { size } = h.meta;
+        const chunks = chunkCount(size);
+        if ((await handle.stat()).size !== h.dataOffset + size + chunks * TAG) {
+            throw new SealError("a sealed media file was cut short or appended to", "TRUNCATED");
+        }
+        const { dek } = openDek(s, h);
+        const chunk = async (i) => {
+            const len = Math.min(MEDIA_CHUNK, size - i * MEDIA_CHUNK) + TAG;
+            const sealed = await readAtAsync(handle, len, h.dataOffset + i * (MEDIA_CHUNK + TAG));
+            return decryptChunk(dek, h.staticHash, i, i === chunks - 1, sealed);
+        };
+        return { size, meta: h.meta, chunks, chunk, close: () => handle.close() };
+    } catch (e) {
+        await handle.close();
+        throw e;
+    }
+}
+
+/** Chunks written between two flushes, so that none is long. */
+const FLUSH_EVERY = 64;
+
+/**
+ * Put other bytes at the end of a sealed file, its size, header fields and time unchanged (a list that names the file by
+ * size and time still means it), in two parts:
+ *
+ * 1. this call seals the whole file again under a key of its own, beside the old one (`.repairing`, which readers leave
+ *    alone), with async calls, and checks it. It takes as long as the file is large, and may run beside anything;
+ * 2. `commit` looks whether the file is still the one that was copied, and renames the copy over it: short, synchronous,
+ *    to be called where no clean-up runs. A reader and a crash see the old file or the new one.
+ *
+ * @param {string} file
+ * @param {string|{id: string, dir: string}} scope
+ * @param {{from: number, end: Buffer, md5: string}} change - `end` replaces the plaintext from `from` to its end;
+ *   `md5`: what the whole plaintext must be then, else nothing is changed
+ * @param {{step?: () => Promise<void>, stopped?: () => boolean}} [o] - `step`: after each chunk
+ * @returns {Promise<{commit: () => "replaced"|"changed", discard: () => void}|null>} null: stopped. `changed`: the file
+ *   went or was replaced meanwhile, and is left. The copy is gone after either call
+ * @throws {SealError|KeystoreError}
+ */
+export async function copyWithNewEnd(file, scope, { from, end, md5 }, { step, stopped = () => false } = {}) {
+    const s = asScope(scope);
+    const tmp = file + REPAIRING;
+    const discard = () => rmSync(tmp, { force: true });
+    const src = await openMediaAsync(file, s);
+    const { size, meta, chunks } = src;
+    let out;
+    let whole = false;
+    let dek;
+    let staticHash;
+    let slotsOffset;
+    try {
+        if (!(from >= 0) || from + end.length !== size) throw new RangeError("the new end does not fit the file");
+        const h = newHeader(s, meta, size);
+        ({ dek, staticHash } = h);
+        slotsOffset = h.bytes.length - 2 * SLOT;
+        const hash = createHash("md5");
+        out = await open(tmp, "w", 0o600);
+        await writeAll(out, h.bytes);
+        for (let i = 0; i < chunks; i++) {
+            const at = i * MEDIA_CHUNK;
+            const plain = await src.chunk(i);
+            if (at + plain.length > from) end.copy(plain, Math.max(0, from - at), Math.max(0, at - from));
+            hash.update(plain);
+            await writeAll(out, encryptChunk(h.dek, h.staticHash, i, i === chunks - 1, plain));
+            if (i % FLUSH_EVERY === FLUSH_EVERY - 1) await out.sync();
+            await step?.();
+            if (stopped()) return null;
+        }
+        if (hash.digest("hex") !== md5) throw new SealError("the new end does not make the file expected", "MISMATCH");
+        await out.sync();
+        await out.close();
+        out = undefined;
+        const check = await openMediaAsync(tmp, s);
+        try {
+            await check.chunk(0);
+            await check.chunk(chunks - 1);
+        } finally {
+            await check.close();
+        }
+        whole = true;
+    } finally {
+        await out?.close();
+        await src.close();
+        if (!whole) discard();
+    }
+    const commit = () => {
+        try {
+            // The salt names one version of a file: whoever wrote it anew gave it another.
+            if (mediaFileState(file) !== "sealed" || readMediaHeader(file).meta.salt !== meta.salt) return "changed";
+            const fd = openSync(tmp, "r+");
+            try {
+                // The account may have got new keys during the copy, whose walk left it out, and the old ones are gone.
+                const now = mediaKey(s);
+                const slot = slotBytes(now.keyId, wrapDek(now.key, dek, staticHash, now.keyId));
+                if (writeSync(fd, slot, 0, SLOT, slotsOffset) !== SLOT) throw new Error("the key slot was cut short");
+                keepTime(fd, statSync(file));
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+            renameSync(tmp, file);
+            return "replaced";
+        } finally {
+            discard();
+        }
+    };
+    return { commit, discard };
+}
+
+/** Give a file another's time, to the last digit `mtimeMs` shows: seconds as a number can miss it by one. */
+function keepTime(fd, { atimeMs, mtimeMs }) {
+    for (const off of [0, 1, -1, 2, -2, 3, -3]) {
+        futimesSync(fd, atimeMs / 1000, mtimeMs / 1000 + off * 1e-7);
+        if (fstatSync(fd).mtimeMs === mtimeMs) return;
+    }
+}
+
+/** Write all of `bytes`: one call may take fewer. */
+async function writeAll(handle, bytes) {
+    for (let at = 0; at < bytes.length;) at += (await handle.write(bytes, at)).bytesWritten;
 }
 
 /**
@@ -672,6 +818,27 @@ export function recoverMediaFile(file) {
 
 /** Whether a name is an in-place seal's leftover (never media itself). */
 export const isSealLeftover = (name) => name.endsWith(SEALING) || name.endsWith(PLAINTEXT_OLD);
+
+/** Whether a name is the copy of a file under repair (never media itself). */
+export const isRepairCopy = (name) => name.endsWith(REPAIRING);
+
+/** The repair copy a process that died left beside a file. Only for the one that repairs: nobody else knows it is dead. */
+export const dropRepairCopy = (file) => rmSync(file + REPAIRING, { force: true });
+
+/**
+ * Remove a repair copy that is a dead process's by its age; one in the making is written to all the time. Only a sealed
+ * file is ours: a media root may be a folder of somebody's own.
+ *
+ * @param {string} copy - its own path
+ */
+export function sweepRepairCopy(copy) {
+    try {
+        if (Date.now() - statSync(copy).mtimeMs > REPAIR_COPY_MS && mediaFileState(copy) === "sealed")
+            rmSync(copy, { force: true });
+    } catch {
+        /* gone, or the next walk */
+    }
+}
 
 /** The media file a leftover belongs to. */
 export const leftoverTarget = (name) =>

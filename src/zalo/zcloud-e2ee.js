@@ -184,6 +184,18 @@ export function splitPackedKey(packed, { keyLength = KEY_LENGTH, ivLength = GCM_
 export const BLOCK_SIZE = 4096;
 export const CTR_IV_LENGTH = 16;
 
+/** AES-256-CTR over one block, the counter started afresh from the packed key's IV. */
+function blockOpener(packed) {
+    const { key, iv } = splitPackedKey(packed, { ivLength: CTR_IV_LENGTH });
+    if (packed.length !== KEY_LENGTH + CTR_IV_LENGTH) {
+        throw new CloudKeyError("the item's key is not a block-by-block key (AES key and 16-byte IV)");
+    }
+    return (block) => {
+        const d = createDecipheriv("aes-256-ctr", key, iv);
+        return Buffer.concat([d.update(block), d.final()]);
+    };
+}
+
 /**
  * AES-256-CTR, block by block: every full 4096-byte block is decrypted on its own, each starting the counter afresh
  * from the same IV. A shorter last block is stored as it is, not encrypted. The packed key is the AES key and the
@@ -194,18 +206,26 @@ export const CTR_IV_LENGTH = 16;
  * @returns {Buffer}
  */
 export function openBlocks(packed, data) {
-    const { key, iv } = splitPackedKey(packed, { ivLength: CTR_IV_LENGTH });
-    if (packed.length !== KEY_LENGTH + CTR_IV_LENGTH) {
-        throw new CloudKeyError("the item's key is not a block-by-block key (AES key and 16-byte IV)");
-    }
+    const openBlock = blockOpener(packed);
     const input = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
     const out = Buffer.from(input);
     for (let at = 0; at + BLOCK_SIZE <= input.length; at += BLOCK_SIZE) {
-        const block = input.subarray(at, at + BLOCK_SIZE);
-        const d = createDecipheriv("aes-256-ctr", key, iv);
-        Buffer.concat([d.update(block), d.final()]).copy(out, at);
+        openBlock(input.subarray(at, at + BLOCK_SIZE)).copy(out, at);
     }
     return out;
+}
+
+/**
+ * The short last block of a block-by-block file as it was before an engine up to 4.0 "decrypted" it
+ * (../core/cloud-tail-repair.js): the same step once more undoes itself.
+ *
+ * @param {Buffer} packed
+ * @param {Buffer} end - the last `size % BLOCK_SIZE` bytes of the file
+ * @returns {Buffer}
+ * @throws {CloudKeyError} for a key of another kind
+ */
+export function unscrambleLastBlock(packed, end) {
+    return blockOpener(packed)(end);
 }
 
 /** AES-256-GCM over `data` with a packed key. */

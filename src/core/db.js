@@ -6,7 +6,15 @@ import { assertLeaseCurrent } from "./fleet-lease.js";
 import { albumOf } from "./album.js";
 import { DAEMON_WRITE_WAIT_MS, installBusyWaits, isBusyError } from "./busy-wait.js";
 import { stripVietnamese } from "../utils/vn-text.js";
-import { OUTDATED_TYPES, classifyStored, liveEndOf } from "../zalo/transfer-sync/message-types.js";
+import {
+    DEVICE_PATH_TYPES,
+    OUTDATED_TYPES,
+    classifyStored,
+    extractSyncText,
+    isDevicePath,
+    isPathName,
+    liveEndOf,
+} from "../zalo/transfer-sync/message-types.js";
 import { dmTitle, preferredNameFor } from "./contact-names.js";
 import { OPAQUE_ID, idPairs, isNameId, namedIdsIn, underLive, withTagIds } from "./opaque-ids.js";
 import { deriveDataKey, readKeyring, scopeOfDir } from "./keystore/keyring.js";
@@ -642,6 +650,8 @@ function openAndUpgrade(dbPath, freeFirst) {
     // End-to-end encrypted messages stored without their text (./e2ee-notice.js), by id only: a count for the client
     // without a walk of every message. A row whose text a later sync brought is no longer counted (countUnreadable).
     db.exec("CREATE TABLE IF NOT EXISTS unreadable_messages (msgId TEXT PRIMARY KEY, at INTEGER)");
+    // The messages whose files the repair of zCloud files (./cloud-tail-repair.js) read and is done with; empty once all is.
+    db.exec("CREATE TABLE IF NOT EXISTS cloud_tails_settled (msgId TEXT PRIMARY KEY) WITHOUT ROWID");
     // When each user was last online, as the listener hears it (602 online_status) (./last-online.js). Read by
     // `friend last-online --cached` and zalo_friend `last_online` with `cached`, without a request.
     db.exec(
@@ -1950,6 +1960,88 @@ export function repairMessageKinds({ rows = 100 } = {}) {
         }
     }).immediate();
     return !messageKindsRepaired();
+}
+
+const PATHS_REPAIRED = "devicePathsRepaired";
+const PATHS_CURSOR = "devicePathsAt";
+
+/** Whether the phone paths stored as captions were taken out. */
+export const devicePathsRepaired = () => Boolean(db) && getSyncState(PATHS_REPAIRED) === "1";
+
+/**
+ * Take a phone's own file path out of the text of the photos, videos, voice messages and files stored with one
+ * (`isDevicePath`), a step at a time and once, as {@link repairMessageKinds} does: one kind after the other by the index of
+ * the kinds, each step one short transaction. The record (`raw_data`) keeps what the phone sent.
+ *
+ * @param {{rows?: number}} [o] - messages of one step
+ * @returns {boolean} whether more is to do
+ */
+export function repairDevicePaths({ rows = 200 } = {}) {
+    if (!db) throw new Error("Database not initialized");
+    if (devicePathsRepaired()) return false;
+    const [kind, after] = JSON.parse(getSyncState(PATHS_CURSOR) ?? "[0,0]");
+    const type = DEVICE_PATH_TYPES[kind] ?? null;
+    const page = db
+        .prepare("SELECT rowid AS at, msgId, text FROM messages WHERE type = ? AND rowid > ? ORDER BY rowid LIMIT ?")
+        .all(type, after, rows);
+    // A file's own ending decides too, and only the whole record has it.
+    const ids = page
+        .filter((r) => (type === "file" ? r.text?.includes("/") : isDevicePath(type, r.text)))
+        .map((r) => r.msgId);
+    const read = db.prepare("SELECT type, text, raw_data FROM messages WHERE msgId = ?");
+    const write = db.prepare("UPDATE messages SET text = ?, text_norm = ? WHERE msgId = ?");
+    db.transaction(() => {
+        for (const id of ids) {
+            const row = read.get(id);
+            let attachments = [];
+            try {
+                attachments = JSON.parse(row?.raw_data)?.attachments ?? [];
+            } catch {
+                // an old record, or none
+            }
+            if (!Array.isArray(attachments)) attachments = [];
+            const [first] = attachments;
+            if (!row || !(isDevicePath(row.type, row.text, first) || isPathName(row.type, row.text, first))) continue;
+            const text = extractSyncText({}, row.type, attachments);
+            write.run(text, foldedText(text), id);
+        }
+        if (page.length === rows) setSyncState(PATHS_CURSOR, JSON.stringify([kind, page.at(-1).at]));
+        else if (kind + 1 < DEVICE_PATH_TYPES.length) setSyncState(PATHS_CURSOR, JSON.stringify([kind + 1, 0]));
+        else {
+            setSyncState(PATHS_REPAIRED, "1");
+            clearSyncState(PATHS_CURSOR);
+        }
+    }).immediate();
+    return !devicePathsRepaired();
+}
+
+/**
+ * Which of these messages the repair of zCloud files is done with.
+ *
+ * @param {string[]} msgIds
+ * @returns {Set<string>}
+ */
+export function settledTails(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    return new Set(
+        db
+            .prepare("SELECT msgId FROM cloud_tails_settled WHERE msgId IN (SELECT value FROM json_each(?))")
+            .pluck()
+            .all(JSON.stringify(msgIds.map(String))),
+    );
+}
+
+/** Remember messages the repair of zCloud files is done with. @param {string[]} msgIds */
+export function settleTails(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const add = db.prepare("INSERT OR IGNORE INTO cloud_tails_settled (msgId) VALUES (?)");
+    for (const id of msgIds) add.run(String(id));
+}
+
+/** Forget them: the repair is over. */
+export function forgetSettledTails() {
+    if (!db) throw new Error("Database not initialized");
+    db.exec("DELETE FROM cloud_tails_settled");
 }
 
 /** Remember that a message was stored without its text. */
@@ -4183,6 +4275,9 @@ export function forgetThread(threadId) {
             )
             .all(id, id)
             .map((r) => String(r.localPath));
+        db.prepare(
+            "DELETE FROM cloud_tails_settled WHERE msgId IN (SELECT msgId FROM messages WHERE threadId = ?)",
+        ).run(id);
         run("messages", "DELETE FROM messages WHERE threadId = ?");
         run("reactions", "DELETE FROM reactions WHERE threadId = ?");
         run("boardItems", "DELETE FROM board_items WHERE threadId = ?");
@@ -5032,6 +5127,7 @@ export function markMessageRecalled(msgId, at = Date.now(), opts = {}) {
                     "ON CONFLICT(msgId) DO UPDATE SET removedAt = excluded.removedAt",
             ).run(String(msgId), thread, cliMsgId === undefined || cliMsgId === null ? null : String(cliMsgId), at2);
             db.prepare("DELETE FROM reactions WHERE msgId = ?").run(String(msgId));
+            db.prepare("DELETE FROM cloud_tails_settled WHERE msgId = ?").run(String(msgId));
             return db.prepare("DELETE FROM messages WHERE msgId = ?").run(String(msgId)).changes;
         })();
         return { changes, localPath: row.localPath || null, originalType: row.type, missing: false, removed: true };

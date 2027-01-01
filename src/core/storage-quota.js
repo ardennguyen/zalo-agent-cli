@@ -53,6 +53,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir, resolveMediaRoot } from "./credentials.js";
 import { readStorageFile } from "./keystore/config.js";
+import { isRepairCopy } from "./keystore/media-seal.js";
 import {
     MEDIA_RULE,
     accountOfFile,
@@ -110,11 +111,13 @@ function fileSize(file) {
  *
  * @param {string} dir
  * @param {{skipDir?: (dir: string) => boolean, skipFilesOf?: (dir: string) => boolean,
- *   counts?: (account: string|null) => boolean}} [walk] - what to leave out (./media-usage.js mediaWalks)
+ *   counts?: (account: string|null) => boolean, skipRepairs?: boolean}} [walk] - what to leave out (./media-usage.js
+ *   mediaWalks); `skipRepairs`, for media: the copy of a file under repair, which takes the file's place in a moment and
+ *   must not bring a purge about
  * @returns {number}
  */
 export function folderSize(dir, walk = {}) {
-    const { skipDir, skipFilesOf, counts } = walk;
+    const { skipDir, skipFilesOf, counts, skipRepairs } = walk;
     if (skipDir?.(dir)) return 0;
     const noFiles = skipFilesOf?.(dir) === true;
     let total = 0;
@@ -127,7 +130,8 @@ export function folderSize(dir, walk = {}) {
     for (const e of entries) {
         const p = join(dir, e.name);
         if (e.isDirectory()) total += folderSize(p, walk);
-        else if (e.isFile() && !noFiles && (!counts || counts(accountOfFile(p)))) total += fileSize(p);
+        else if (!e.isFile() || noFiles || (skipRepairs && isRepairCopy(e.name))) continue;
+        else if (!counts || counts(accountOfFile(p))) total += fileSize(p);
     }
     return total;
 }
@@ -158,11 +162,14 @@ async function sqliteSizeAsync(file) {
  *
  * @param {string} dir
  * @param {{concurrency?: number, skipDir?: (dir: string) => boolean, skipFilesOf?: (dir: string) => boolean,
- *   counts?: (account: string|null) => boolean, stopped?: () => boolean}} [opts] - `skipDir` to `counts` as
- *   {@link folderSize}; `stopped`: true ends the walk early, with what it had counted
+ *   counts?: (account: string|null) => boolean, skipRepairs?: boolean, stopped?: () => boolean}} [opts] - `skipDir`
+ *   to `skipRepairs` as {@link folderSize}; `stopped`: true ends the walk early, with what it had counted
  * @returns {Promise<number>}
  */
-export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFilesOf, counts, stopped } = {}) {
+export async function folderSizeAsync(
+    dir,
+    { concurrency = 4, skipDir, skipFilesOf, counts, skipRepairs, stopped } = {},
+) {
     let total = 0;
     const pending = [dir];
     let busy = 0;
@@ -186,7 +193,7 @@ export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFiles
                 if (e.isDirectory()) {
                     pending.push(p);
                     pump();
-                } else if (e.isFile() && !noFiles) {
+                } else if (e.isFile() && !noFiles && !(skipRepairs && isRepairCopy(e.name))) {
                     if (counts && !counts(await accountOfFileAsync(p))) continue;
                     try {
                         // Read the size first: `total += await …` would add to the total as it was before the wait,

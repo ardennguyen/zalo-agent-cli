@@ -103,6 +103,7 @@ import { envForAccount, resolveWebhookDelivery, resolveWebhookUrl } from "../mcp
 import { servePolicyRequest, startPolicyRuntime, touches } from "../core/policy-store.js";
 import { checkDiskRoom, describeQuotaEvent, startStorageJobs, startUsageCache } from "../core/storage-quota.js";
 import { createMediaCleanup } from "../core/media-cleanup.js";
+import { startCloudTailRepair } from "../core/cloud-tail-repair.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, setGroupGoneSink } from "../core/group-exit.js";
@@ -859,6 +860,12 @@ export function registerListenCommand(program) {
                 log: (l) => console.error(`[listen] ${l}`),
             });
             mediaCleanup.resume();
+            // Files an engine up to 4.0 fetched from zCloud and scrambled at their end, once (src/core/cloud-tail-repair.js).
+            const cloudTailRepair = startCloudTailRepair({
+                ownId: activeAcc.ownId,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[listen] ${l}`),
+            });
             // account_state (src/core/account-state.js): one word per change, reported like any other event (stdout,
             // webhook, JSONL) and in /status, the same as `mcp start`; detail.presence is the mode presence runs in.
             let daemonPresence = null;
@@ -1703,6 +1710,7 @@ export function registerListenCommand(program) {
                 policyRuntime.stop();
                 storageJobs.stop();
                 mediaCleanup.stop();
+                cloudTailRepair.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();

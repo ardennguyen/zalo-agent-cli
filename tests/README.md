@@ -13,7 +13,7 @@ contacts Zalo or reads your real `~/.zalo-agent-cli/`. Some tests use disposable
 loopback servers and subprocess transports.
 
 ```bash
-npm test                      # 7890 offline tests — no Zalo session needed
+npm test                      # 8415 offline tests — no Zalo session needed
 npm run test:unit             # just tests/unit/
 npm run test:cli              # just tests/cli/
 npm run lint                  # ESLint over src/ and tests/
@@ -70,7 +70,7 @@ tests/
 │   ├── id-scan.js               # the real-id scanner behind no-real-ids.test.js
 │   ├── use-case-manifest.js     # the file set each docs/config-samples/use-cases/ folder must hold
 │   └── {registry,slot}-worker.mjs  # child processes for the registry-lock and start-up slot races
-├── unit/                        # offline, pure logic + filesystem (279 test files; a sample below)
+├── unit/                        # offline, pure logic + filesystem (408 test files; a sample below)
 │   ├── accounts.test.js              credentials.test.js           daemon-channel.test.js
 │   ├── db.test.js                    image-metadata.test.js        listener-lifecycle-rules.test.js
 │   ├── live-store.test.js            lock.test.js                  mcp-config.test.js
@@ -85,7 +85,7 @@ tests/
 │   ├── sync-v2-message-types.test.js  sync-v2-plan.test.js          sync-v2-reactions.test.js
 │   ├── sync-v2-restore-success.test.js  sync-v2-resume.test.js        sync-v2-window.test.js
 │   └── sync-v2-zcloud.test.js        thread-type.test.js           api-surface.test.js
-├── cli/                         # offline, drives the real binary (25 test files; a sample below)
+├── cli/                         # offline, drives the real binary (30 test files; a sample below)
 │   ├── surface.test.js          # every command/subcommand/flag is registered (one test per group, collect-all)
 │   ├── json-contract.test.js    # every personal command, run with --json against a fake session
 │   ├── validation.test.js       # every guard that fires before a network call

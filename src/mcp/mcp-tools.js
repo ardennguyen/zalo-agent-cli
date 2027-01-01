@@ -51,6 +51,7 @@ import { hasCloudKey } from "../core/cloud-key-store.js";
 import { lookupCloudBackup, messageZKey } from "../core/sync-v2/zcloud.js";
 import {
     downloadSyncedMedia,
+    mediaFileLost,
     DOWNLOADABLE_KINDS,
     fetchJpegTwin,
     fetchThumb,
@@ -199,7 +200,7 @@ import {
 import { getSecurePage } from "../core/secure-page.js";
 import { hiddenChatsFor, hiddenEventView, withoutHidden } from "../core/hidden-chats.js";
 import { FOR_MSG_ID_INPUT, INBOX_META, inboxHandler, noteWork } from "./inbox-tool.js";
-import { ownMessageOrigin } from "./self-messages.js";
+import { asPart, asTypedByOwner, ownMessageOrigin } from "./self-messages.js";
 import { botSendRefusal, botThreadsMiddleware } from "./bot-threads.js";
 import { isBotId } from "../core/zbot/ingest.js";
 import { accountBotMe, accountBots } from "../core/zbot/account-bots.js";
@@ -673,7 +674,21 @@ function err(message) {
 }
 
 /** The arguments of a send that do not make another message of it: where, for whom, and how it is asked for. */
-const NOT_CONTENT = ["threadId", "threadType", "clientId", "forMsgId", "callId", "consumer", "allowUnknown"];
+const NOT_CONTENT = [
+    "threadId",
+    "threadType",
+    "clientId",
+    "forMsgId",
+    "callId",
+    "consumer",
+    "allowUnknown",
+    "typedByOwner",
+];
+
+const TYPED_BY_OWNER_REFUSED =
+    "NOT_A_PERSONS_CREDENTIAL: `typedByOwner` is for a chat client in which the account's owner types: its credential is " +
+    "listed in `routing.unmarkedCredentials`, bound to no agent, and its message answers none (no `forMsgId`). Nothing " +
+    "was sent.";
 
 /** What a send is, for telling a repeat from another message under the same id (src/core/send-once.js). */
 const contentOfSend = (args) =>
@@ -1257,6 +1272,15 @@ export function registerTools(
             const who = callerOf(args[0]?.consumer ?? null);
             // As it is when the call comes in: a chat hidden while its message waits here still gets it.
             const toHidden = isHiddenTarget(args[0]?.threadId);
+            // The owner's own words, typed in a chat client: only a credential listed as a person's may say so, so no
+            // agent ever passes as the owner. Their echo is his message, as one typed on a device: no record of the
+            // agents' sends takes it. A Zalo Bot's message is the bot's, whoever typed it. A sign-in made for an agent
+            // stays an agent's after that agent is deleted (`who.agent` is null then), also when its address is listed.
+            const typed = args[0]?.typedByOwner === true;
+            const agents = who.agent || server?.caller?.agent;
+            if (typed && (who.unmarked !== true || agents || args[0]?.forMsgId || args[0]?.callId))
+                return Promise.resolve(err(TYPED_BY_OWNER_REFUSED));
+            const byOwner = typed && !isBotId(String(args[0]?.threadId));
             /** The refusal of this send, or null: asked only when it is to go out, not for a repeat of one that did. */
             const refusal = (attempt) => {
                 const target = args[0]?.threadId;
@@ -1277,6 +1301,11 @@ export function registerTools(
                 if (toHidden && !attempt?.accepted) return err(HIDDEN_THREAD);
                 return null;
             };
+            // A repeat under the same `clientId` answers with the first message, which stays what it was: one the owner
+            // typed is his also when the client repeats it without saying so.
+            const ofOwner = (result) =>
+                args[0]?.clientId !== undefined &&
+                idsOfResult(result).ids.some((id) => buffer?.engineIds?.typed?.({ cliMsgId: id }));
             const run = async () => {
                 // Whether Zalo was asked for a message and has not answered: a failure then may have sent it
                 // (`wentOut.unsure`).
@@ -1285,7 +1314,10 @@ export function registerTools(
                     refusal(attempt) ??
                     watchClientIds(
                         () => (asked.open = true),
-                        () => handler(...args, who, attempt, asked),
+                        () => {
+                            const go = async () => handler(...args, who, attempt, asked);
+                            return byOwner ? asTypedByOwner(go) : go();
+                        },
                     );
                 const clientId = args[0]?.clientId;
                 const result =
@@ -1300,6 +1332,7 @@ export function registerTools(
                               send,
                               SEND_REPLIES,
                           );
+                if (byOwner || ofOwner(result)) return result;
                 if (buffer?.sentBy && !result?.isError) {
                     const ids = idsOfResult(result);
                     if (ids.ids.length) buffer.sentBy.record(ids.ids, who, ids.threadId ?? args[0]?.threadId ?? null);
@@ -1311,7 +1344,7 @@ export function registerTools(
                 }
                 return result;
             };
-            return buffer?.agentSends ? buffer.agentSends.track(run) : run();
+            return buffer?.agentSends && !byOwner ? buffer.agentSends.track(run, (r) => !ofOwner(r)) : run();
         };
 
     // The cache's answers for a call naming a message, a poll or a reminder without its conversation.
@@ -2082,6 +2115,10 @@ export function registerTools(
                         .enum(["normal", "important", "urgent"])
                         .optional()
                         .describe("Needs `text`; omit for normal"),
+                    typedByOwner: z
+                        .boolean()
+                        .optional()
+                        .describe("For a chat client: the owner typed this, so it may call an agent"),
                 })
                 .strict()
                 .refine(
@@ -2162,6 +2199,7 @@ export function registerTools(
                     allowUnknown = false,
                     forMsgId = null,
                     callId = null,
+                    typedByOwner = false,
                 },
                 _extra,
                 who = null,
@@ -2236,7 +2274,9 @@ export function registerTools(
                             ...(part.styles.length > 0 && { styles: part.styles }),
                             ...(i === 0 && first),
                         };
-                        return answered(api.sendMessage(message, threadId, Number(threadType)));
+                        return asPart(i, parts.length, () =>
+                            answered(api.sendMessage(message, threadId, Number(threadType))),
+                        );
                     });
                     wordsOut = answers.map((r) => idsOfAnswer(r?.message ?? r));
                     mayGoOn();
@@ -2718,7 +2758,9 @@ export function registerTools(
                     attempt?.expects(parts.length);
                     const results = await sendParts(parts, (part, index) => {
                         if (index > 0) mayGoOn();
-                        return answered(api.sendMessage(contentOf(part, index), threadId, Number(threadType)));
+                        return asPart(index, parts.length, () =>
+                            answered(api.sendMessage(contentOf(part, index), threadId, Number(threadType))),
+                        );
                     });
                     const result = results[0];
                     const messageId = result?.message?.msgId ?? result?.msgId ?? null;
@@ -2765,7 +2807,7 @@ export function registerTools(
                     const out = wordsOut ?? (e?.sent ?? []).map((r) => idsOfAnswer(r?.message ?? r));
                     attempt?.failed(e, out.length + filesOut.length);
                     const outIds = [...out, ...filesOut].flatMap((w) => [w.msgId, w.cliMsgId]).filter(Boolean);
-                    if (outIds.length) {
+                    if (outIds.length && !typedByOwner) {
                         buffer?.agentSends?.remember?.(outIds);
                         buffer?.sentBy?.record?.(outIds, who, threadId);
                     }
@@ -3529,7 +3571,8 @@ export function registerTools(
                     };
                 }
 
-                let localPath = row?.localPath || null;
+                // A file that got lost is fetched again, once per opening, as one that was never fetched.
+                let localPath = mediaFileLost(row) ? null : row?.localPath || null;
                 if (!localPath) {
                     // The downloader uses the account's stored cloud key on its own (zCloud for an old file the index
                     // lists, else the CDN at any age). This tool never takes a key as input.
@@ -3547,7 +3590,9 @@ export function registerTools(
                         includePruned: Boolean(getMessageById(msgId)?.mediaCleanedBy),
                         mediaRoot: process.env.ZALO_MEDIA_DIR || mediaConfig.downloadDir || undefined,
                     });
-                    localPath = getMessageById(msgId)?.localPath || null;
+                    // A lost file's row keeps its path until a new one is there.
+                    const after = getMessageById(msgId);
+                    localPath = mediaFileLost(after) ? null : after?.localPath || null;
                     // The account keeps no media of this kind (`media.store`): nothing was fetched, on purpose.
                     if (!localPath && stats.notStored) {
                         return err(

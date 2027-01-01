@@ -297,6 +297,87 @@ function customMsgText(params) {
     return fillTemplate(template, systemEventArgs(source, params));
 }
 
+/** The kinds that may carry, in the place of a caption, where the file lay on the phone that sent it. */
+export const DEVICE_PATH_TYPES = Object.freeze(["photo", "video", "gif", "voice", "file"]);
+/** Where a phone keeps its owner's files: its storage and its card. People name folders there, so they have spaces. */
+const SHARED_ROOT = /^\/(?:storage\/emulated\/\d+|storage\/[0-9a-f]{4}-[0-9a-f]{4}|sdcard)\//i;
+/** Where a phone keeps what belongs to an app: no spaces there. */
+const APP_ROOT = /^\/(?:data\/user\/\d+|data\/data|(?:private\/)?var\/mobile)\/\S+$/;
+const PICTURES = ["jpg", "jpeg", "png", "webp", "heic", "heif", "avif", "jxl", "gif", "bmp", "tif", "tiff", "dng"];
+const VIDEOS = ["mp4", "m4v", "mov", "3gp", "3gpp", "mkv", "webm", "avi"];
+/** The endings a file of each kind has; a `file` has its own. */
+const ENDINGS = {
+    photo: new Set(PICTURES),
+    gif: new Set([...PICTURES, ...VIDEOS]),
+    video: new Set(VIDEOS),
+    voice: new Set(["aac", "m4a", "amr", "mp3", "ogg", "opus", "wav", "caf", "3gp"]),
+};
+const endingOf = (name) => /\.([a-z0-9]{1,8})$/i.exec(String(name ?? ""))?.[1].toLowerCase() ?? null;
+/**
+ * What no path has and a sentence does: an ending or a mark in the middle with words behind it, or words at the end. A
+ * name of three words or more is one only when all but one behind the first are numbers ("IMG 0001.jpg"): "DCIM contains
+ * a.jpg" may be somebody's words, and a path shown is better than words lost.
+ */
+const reads = (path) => {
+    if (/\.[a-z0-9]{2,5}\s|[,;:!?]\s|\s\/|\/\s|\/\/|[\t\r\n]/i.test(path)) return true;
+    const [, ...more] = path
+        .slice(path.lastIndexOf("/") + 1)
+        .replace(/\.[^.]*$/, "")
+        .split(" ");
+    return more.length > 2 || more.filter((word) => /\p{L}/u.test(word)).length > 1;
+};
+
+/**
+ * A file's name as people see it: a phone may give where the file lay on it in place of the name.
+ *
+ * @param {unknown} name
+ * @returns {string|null}
+ */
+export function shownFileName(name) {
+    if (typeof name !== "string" || !name) return null;
+    const path = name.trim().replace(/^file:\/\//i, "");
+    if (!SHARED_ROOT.test(path) && !APP_ROOT.test(path)) return name;
+    return path.slice(path.lastIndexOf("/") + 1) || name;
+}
+
+/**
+ * Whether the stored text of a file is its own name with the phone's folders in front.
+ *
+ * @param {string} type
+ * @param {unknown} text - also with the kind in front
+ * @param {{fileName?: string}|null} [attachment]
+ * @returns {boolean}
+ */
+export function isPathName(type, text, attachment = null) {
+    const name = attachment?.fileName;
+    return type === "file" && shownFileName(name) !== (name ?? null) && (text === name || text === `[file] ${name}`);
+}
+
+/**
+ * Whether the words of a message are nothing but a file's path on a phone. Zalo never shows one. What may be somebody's
+ * own words is none: a path of a server or a computer, one with words beside it, one whose ending is not of the kind.
+ *
+ * @param {string} type
+ * @param {unknown} text - also with the kind in front, as a file's title is stored ("[photo] /storage/…")
+ * @param {{fileName?: string, ext?: string}|null} [attachment] - a `file`'s own, whose ending the path must have: a file
+ *   can be of any kind, so without it nothing is said
+ * @returns {boolean}
+ */
+export function isDevicePath(type, text, attachment = null) {
+    if (!DEVICE_PATH_TYPES.includes(type) || typeof text !== "string") return false;
+    const said = text.trim();
+    const mark = `[${type}] `;
+    const path = (said.startsWith(mark) ? said.slice(mark.length).trim() : said).replace(/^file:\/\//i, "");
+    if (!(SHARED_ROOT.test(path) || APP_ROOT.test(path)) || reads(path)) return false;
+    const ending = endingOf(path);
+    if (!ending) return false;
+    if (type !== "file") return ENDINGS[type].has(ending);
+    // A name that is itself a path proves nothing.
+    const name = String(attachment?.fileName ?? "");
+    const own = (name.includes("/") ? null : endingOf(name)) ?? (attachment?.ext && endingOf(`.${attachment.ext}`));
+    return ending === own;
+}
+
 /**
  * Best-effort human-readable text for a synced message.
  *
@@ -312,8 +393,10 @@ function customMsgText(params) {
  * @returns {string}
  */
 export function extractSyncText(msg, type, attachments = []) {
-    const content = typeof msg?.content === "string" ? msg.content.trim() : "";
-    const a = attachments[0] || {};
+    const said = typeof msg?.content === "string" ? msg.content.trim() : "";
+    const first = attachments[0] || {};
+    const content = isDevicePath(type, said, first) || isPathName(type, said, first) ? "" : said;
+    const a = isDevicePath(type, first.title, first) ? { ...first, title: undefined } : first;
     const params = parseJson(msg?.meta?.attachsList?.[0]?.params) || {};
 
     // A styled message (`action: "rtf"`) is ordinary text whose body Zalo moves
@@ -338,7 +421,7 @@ export function extractSyncText(msg, type, attachments = []) {
         case "live_video":
             return a.title ? `[live video] ${a.title}` : "[live video]";
         case "file":
-            return a.fileName ? `[file] ${a.fileName}` : "[file]";
+            return a.fileName ? `[file] ${shownFileName(a.fileName)}` : "[file]";
         case "photo":
         case "video":
         case "gif":
@@ -547,7 +630,7 @@ export function classifyLiveMessage(data) {
             ? { attachsList: [{ params: JSON.stringify(attachments[0].params) }] }
             : {};
     const text =
-        typeof content === "string"
+        typeof content === "string" && !isDevicePath(type, content)
             ? content.trim()
             : extractSyncText({ content: "", meta: liveMeta }, type, attachments) || `[${type}]`;
 

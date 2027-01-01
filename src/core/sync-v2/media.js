@@ -42,8 +42,9 @@ import {
     getThreadNamesOf,
     markMediaGone,
     clearMediaGone,
+    getMessageById,
 } from "../db.js";
-import { lookupCloudBackup, messageZKey } from "./zcloud.js";
+import { cloudEncryptInfo, lookupCloudBackup, messageZKey } from "./zcloud.js";
 import { pastCdnWindow } from "./media-age.js";
 import { STORE_SLICE_MS, yieldLoop } from "./slices.js";
 import { createDownloadFetch } from "../../zalo/download-fetch.js";
@@ -51,7 +52,8 @@ import { fetchCloudBlob } from "../../zalo/zcloud.js";
 import { CloudKeyError, decryptCloudBlob, importCloudPrivateKey } from "../../zalo/zcloud-e2ee.js";
 import { readSealedJson, writeSealedJson } from "../keystore/index.js";
 import { scopeOfDir } from "../keystore/keyring.js";
-import { mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
+import { mediaFileState, mediaPlainSize, writeSealedMedia } from "../keystore/media-seal.js";
+import { mediaRootThere } from "../media-store.js";
 import { SNIFF_HEAD_BYTES, sniffMedia, sniffMediaType } from "../media-type.js";
 import { openDeadLinksCached } from "./dead-links.js";
 import { jpegTwinUrl } from "../../utils/jpeg-twin.js";
@@ -360,6 +362,23 @@ function destPath(baseDir, row, att, ext, index) {
     return join(baseDir, `${stamp}_${idPart}${suffix}_${name}.${ext}`);
 }
 
+/**
+ * Whether a row names a file that is not on the disk any more though nobody removed it on purpose: a clean-up and a
+ * retention rule leave no path, or their mark. Where the media root is not the real one (a drive not mounted) that says
+ * nothing about one file.
+ *
+ * @param {object|null} row - a `messages` row
+ * @returns {boolean}
+ */
+export function mediaFileLost(row) {
+    if (!row?.localPath || row.mediaPrunedAt) return false;
+    try {
+        return mediaFileState(row.localPath) === "absent" && mediaRootThere(row.localPath);
+    } catch {
+        return false; // there, and not readable now
+    }
+}
+
 /** Read a row's attachments back out of raw_data. */
 function attachmentsOf(row) {
     try {
@@ -634,16 +653,7 @@ async function bounded(task, timeoutMs, runSignal) {
  *   {ok: false, aborted?: boolean, code: string, reason: string}>}
  */
 async function fetchFromCloud({ item, cloudConversation, cloud, timeoutMs, signal }) {
-    let raw = {};
-    try {
-        raw = JSON.parse(item?.raw_data || "{}");
-    } catch {
-        raw = {};
-    }
-    const fromRow = item?.encryptKey
-        ? { encryptKey: item.encryptKey, algoVersion: item.algoVersion ?? undefined }
-        : null;
-    const encryptInfo = raw.encryptInfo ? { algoVersion: item?.algoVersion ?? undefined, ...raw.encryptInfo } : fromRow;
+    const encryptInfo = cloudEncryptInfo(item);
     const encrypted = !cloudConversation && Boolean(encryptInfo?.encryptKey);
     if (encrypted && !cloud.privateKey) {
         return { ok: false, code: "cloud-no-key", reason: "zCloud: encrypted, and no cloud key was given" };
@@ -890,7 +900,15 @@ export async function downloadSyncedMedia(opts = {}) {
     // The queue is read a page at a time, the event loop handed back between pages: thousands of rows (each parsed)
     // read in one go held the loop for seconds on a network volume.
     const wanted = Number.isFinite(limit) && limit >= 0 ? limit : Infinity;
-    const rows = [];
+    // Asked for by id, a message whose file got lost is fetched again. Its row keeps the old path until a new file is
+    // saved: should the old one turn up after all, nothing was lost.
+    const lost = (msgIds ?? []).filter((id) => mediaFileLost(getMessageById(id)));
+    const rows = lost.length
+        ? getAttachmentMessages({
+              ...{ threadId, msgIds: lost, since, until, includePruned },
+              ...{ onlyMissing: false, includeGone: true, limit: Math.min(lost.length, wanted) },
+          })
+        : [];
     let after = null;
     for (;;) {
         const left = wanted - rows.length;

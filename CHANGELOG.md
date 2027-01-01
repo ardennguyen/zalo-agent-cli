@@ -9,6 +9,34 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+## [4.11.1] — 2027-01-01
+
+#### Fixed
+
+- **Files fetched from zCloud by 3.0.2 to 4.0.x were damaged at their end, and are now repaired.** Those versions scrambled
+  the last bytes (fewer than 4096) of photos, videos, files and voice messages that came from zCloud in its block-by-block
+  kind; 4.1.0 stopped that for new files only. The daemon now goes through the stored files once, in the background and
+  without asking Zalo for anything, and puts the end right. A file is changed only when the checksum zCloud gave for it
+  proves the result; every other file stays as it is. It needs the account's stored cloud key and waits for one, and what
+  it cannot settle yet (another key needed, a zCloud index not read to its end, a drive that is not mounted, no room on the
+  disk) is looked at again when that changes. The log says how many files were checked and repaired. **A repaired file keeps
+  its size and date, so a backup tool that compares only these skips it: make one backup that compares contents after the
+  log says the repair is done.**
+- **A stored file that is no longer on the disk is fetched again when its message is opened** (`zalo_view_media`, and
+  `sync-media --msg`) instead of "the cached media file is missing" each time. One that somebody cleaned or a retention
+  rule removed is treated as before, and nothing is fetched while the media folder's drive is not mounted.
+- **`account security rekey` holds the account while it works**, so a daemon started meanwhile does not write files under
+  the keys that are about to go: that daemon says the account is in use and exits.
+- **A photo, video, GIF, voice message or file no longer shows a file path of the sender's phone as its caption**
+  (`/storage/emulated/0/…`), which the phone's copy of a message may carry in that place. Messages stored before are
+  corrected once, in the background. A caption with words of its own stays, also when it mentions a path. A file whose name
+  is such a path shows its name only.
+- **A call the owner types in a chat client on this server now reaches the assistant**, as the same words typed on a phone
+  do; until now everything sent through the server counted as the server's own message. The client says so with the new
+  `typedByOwner: true` of `zalo_send_message`. It is taken only from a credential in `routing.unmarkedCredentials` that is
+  bound to no agent, and refused from any other, so an agent never passes as the owner. Such a message has
+  `sentFrom: "console"`, a new value beside `device` and `engine`; without the flag nothing changes.
+
 ## [4.11.0] — 2026-12-31
 
 #### Security

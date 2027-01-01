@@ -377,3 +377,20 @@ export function lookupCloudBackup(msgId, zKey = null) {
             "anything from before the account opted in, and the index is only as fresh as the last sync-cloud",
     };
 }
+
+/**
+ * How a local index row says its blob is encrypted: the wrapped key and the algorithm's version.
+ *
+ * @param {{raw_data?: string, encryptKey?: string, algoVersion?: number}|null} item - a `cloud_items` row
+ * @returns {{encryptKey?: string, algoVersion?: string|number}|null}
+ */
+export function cloudEncryptInfo(item) {
+    let raw = null;
+    try {
+        raw = JSON.parse(item?.raw_data || "{}");
+    } catch {
+        /* the row's own columns say it */
+    }
+    if (raw?.encryptInfo) return { algoVersion: item?.algoVersion ?? undefined, ...raw.encryptInfo };
+    return item?.encryptKey ? { encryptKey: item.encryptKey, algoVersion: item.algoVersion ?? undefined } : null;
+}

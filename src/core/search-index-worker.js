@@ -9,7 +9,7 @@
  * (./worker-heartbeat.js; no step starts while the main thread's loop is held), `stepMs` (how long one step may run)
  * and `gapMs` (the pause between two). It posts `{progress: {phase, done, total}}` as it goes, `{ready: true}` (or
  * `{error}`) when the search index is complete and `{queueReady: true}` (or `{queueError}`), `{stickersReady: true}` (or
- * `{stickersError}`) and the same of `kinds` (the messages stored under a kind that has another name now), `ids` and `gallery` (`{galleryReady: true}`, or `{galleryError}`) at the end, then closes its connection. A database another process holds ends no build: the step is
+ * `{stickersError}`) and the same of `kinds` (the messages stored under a kind that has another name now), `paths` (phone paths stored as captions), `ids` and `gallery` (`{galleryReady: true}`, or `{galleryError}`) at the end, then closes its connection. A database another process holds ends no build: the step is
  * tried again after a pause (`busyMs`, twice as long each time up to 5 minutes), told by `{waiting: ms}`.
  */
 import { parentPort, workerData } from "node:worker_threads";
@@ -23,6 +23,7 @@ import {
     noteStoredOpaqueIds,
     queueIndexReady,
     readMessagesAhead,
+    repairDevicePaths,
     repairMessageKinds,
 } from "./db.js";
 import { isBusyError } from "./busy-wait.js";
@@ -87,6 +88,7 @@ async function build() {
         }
         for (const [name, buildStep] of [
             ["kinds", repairMessageKinds],
+            ["paths", repairDevicePaths],
             ["ids", noteStoredOpaqueIds],
             ["stickers", buildStickerIndex],
             ["gallery", buildGalleryIndex],

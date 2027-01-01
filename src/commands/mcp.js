@@ -147,6 +147,7 @@ import { ThreadFilter } from "../mcp/thread-filter.js";
 import {
     createAgentSends,
     createEngineIds,
+    mayCall,
     ownMessageOrigin,
     ownMyDocumentsView,
     selfMessageRoute,
@@ -223,6 +224,7 @@ import {
     startUsageCache,
 } from "../core/storage-quota.js";
 import { createMediaCleanup } from "../core/media-cleanup.js";
+import { startCloudTailRepair } from "../core/cloud-tail-repair.js";
 import { createMediaPurgeRunner, createUsageAnswer } from "../core/media-purge.js";
 import { attachAfterLogin } from "../core/after-login.js";
 import { applyGroupExit, describeGroupGone, groupGoneSystemEvent, setGroupGoneSink } from "../core/group-exit.js";
@@ -1616,6 +1618,12 @@ export function registerMCPCommands(program) {
                 log: (l) => console.error(`[mcp] ${l}`),
             });
             mediaCleanup.resume();
+            // Files an engine up to 4.0 fetched from zCloud and scrambled at their end, once (src/core/cloud-tail-repair.js).
+            const cloudTailRepair = startCloudTailRepair({
+                ownId: activeAcc.ownId,
+                exclusive: storageJobs.exclusive,
+                log: (l) => console.error(`[mcp] ${l}`),
+            });
             // account_state (src/core/account-state.js): one word per change, to the webhook, the live buffer and
             // /status, the same as `listen`; detail.presence is the mode presence runs in.
             // A park and its wake stay out of the buffer a wait reads (createBufferStateFilter says why).
@@ -2208,7 +2216,7 @@ export function registerMCPCommands(program) {
                                 .then(async (sentFrom) => {
                                     const inBuffer =
                                         self === "agents" &&
-                                        sentFrom === "device" &&
+                                        mayCall(own, sentFrom, buffer.engineIds) &&
                                         (await deliverOwnMyDocuments(msg, info, { catchUp: true, sentFrom }));
                                     if (!inBuffer) clientEvents.own(own, { sentFrom, catchUp: true, recovered: true });
                                 })
@@ -2260,9 +2268,10 @@ export function registerMCPCommands(program) {
                 return ownMyDocumentsView(msg, info, { normalize: normalizeMessage, agentSends: buffer.agentSends })
                     .then(async (view) => {
                         if (!view) return false;
+                        const split = splitOf(view);
                         const normalized = catchUp
-                            ? { ...view, sentFrom, catchUp: true, recovered: true }
-                            : { ...view, sentFrom };
+                            ? { ...view, sentFrom, ...split, catchUp: true, recovered: true }
+                            : { ...view, sentFrom, ...split };
                         if (!filter.shouldWatch(normalized.threadId, normalized.threadType)) return false;
                         if (!filter.shouldKeep(normalized)) return false;
                         const inBuffer = await deliverToAgents(normalized);
@@ -2281,10 +2290,10 @@ export function registerMCPCommands(program) {
             /**
              * One of the account's own messages, by where it came from (`sentFrom`, src/mcp/self-messages.js
              * ownMessageOrigin): `@agents` is answered in My Documents; the owner's own My Documents reach the
-             * responders as before; elsewhere a message he typed on a device reaches a responder only when it calls one
-             * (`@dev …`, `#sagent`, a reply to its message), as anyone's call would, in a group without tagging the
-             * account. A message the engine sent reaches nobody. With `clientEvents` on, one the responders' path did not put in
-             * the live buffer is added there for a chat client (src/mcp/client-events.js), whatever became of it.
+             * responders as before; elsewhere a message he typed, on a device or in a chat client, reaches a responder
+             * only when it calls one (`@dev …`, `#shop`, a reply to its message), as anyone's call would, in a group
+             * without tagging the account. A message the engine sent reaches nobody, nor does the rest of a split text
+             * after its first part. With `clientEvents` on, one the responders' path did not put in the live buffer is added there for a chat client (src/mcp/client-events.js), whatever became of it.
              * @param {object} msg - the listener message
              * @param {object|null} info - its classification
              */
@@ -2305,13 +2314,24 @@ export function registerMCPCommands(program) {
                     .catch((e) => console.error(`[mcp] own message not classified: ${e.message}`));
             }
 
+            /** What a responder is told of a split text it gets the first message of: in how many it went out. */
+            function splitOf(own) {
+                const of = buffer.engineIds?.typed(own)?.of ?? 1;
+                return of > 1 ? { splitInto: of } : {};
+            }
+
             /** The responders' part of deliverOwn; resolves to whether the message is now in the live buffer. */
             async function ownToResponders(msg, info, own, sentFrom) {
-                const byEngine = sentFrom === "engine";
-                if ((await buffer.router?.onOwn(own, { byAgent: byEngine })) === "answered") return false;
-                if (byEngine) return false;
+                if (!mayCall(own, sentFrom, buffer.engineIds)) return false;
+                if ((await buffer.router?.onOwn(own, { byAgent: false })) === "answered") return false;
                 if (routeSelf(msg) === "agents") return deliverOwnMyDocuments(msg, info, { sentFrom });
-                const view = { ...own, isSelf: true, sentFrom, senderId: String(activeAcc.ownId) };
+                const view = {
+                    ...own,
+                    isSelf: true,
+                    sentFrom,
+                    ...splitOf(own),
+                    senderId: String(activeAcc.ownId),
+                };
                 if (!filter.shouldWatch(view.threadId, view.threadType)) return false;
                 if (!filter.shouldKeep(view)) return false;
                 // The account's own tag in a group, and the mentions the text starts with (a quote-reply's
@@ -2624,6 +2644,7 @@ export function registerMCPCommands(program) {
                 policyRuntime.stop();
                 storageJobs.stop();
                 mediaCleanup.stop();
+                cloudTailRepair.stop();
                 usageCache.stop();
                 sessionWatch.stop();
                 loginNotices.stop();

@@ -25,7 +25,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
-import { isSealLeftover, mediaFileMeta } from "./keystore/media-seal.js";
+import { isRepairCopy, isSealLeftover, mediaFileMeta } from "./keystore/media-seal.js";
 import { anothersFile, hostMediaRootsSteps, mediaWalks } from "./media-usage.js";
 import { hdCopyOf } from "./photo-copies.js";
 import { DEAD_LINKS_FILE } from "./sync-v2/dead-links.js";
@@ -204,7 +204,7 @@ export function createLeftoverJob({
             let looked = 0;
             for (const name of names) {
                 if (!deep && (name.startsWith(INDEX_FILE) || name.startsWith(DEAD_LINKS_FILE))) continue;
-                if (name.endsWith(".tmp") || isSealLeftover(name)) continue;
+                if (name.endsWith(".tmp") || isSealLeftover(name) || isRepairCopy(name)) continue;
                 const file = join(dir, name);
                 if (used.has(file)) {
                     run.seen++;

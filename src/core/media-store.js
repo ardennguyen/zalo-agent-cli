@@ -10,11 +10,12 @@
  * at (`localPath`). Its own root is the account's alone: every file there is sealed.
  */
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "./credentials.js";
 import { KeystoreError, SealError } from "./keystore/container.js";
 import {
+    isRepairCopy,
     isSealLeftover,
     leftoverTarget,
     mediaFileState,
@@ -22,6 +23,7 @@ import {
     recoverMediaFile,
     rewrapMediaFile,
     sealMediaFileInPlaceSteps,
+    sweepRepairCopy,
 } from "./keystore/media-seal.js";
 import { readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { dbFileState, openDatabase } from "./sqlite.js";
@@ -30,6 +32,19 @@ import { loadMCPConfig, resolveAccountMCPConfig } from "../mcp/mcp-config.js";
 
 /** The conversation index beside the thread folders: sealed JSON, never media. */
 export const MEDIA_INDEX_FILE = "_conversations.json";
+/**
+ * Whether the media root a stored file lies under is the real one, and not the empty folder a drive that is not mounted
+ * leaves in its place: each download run keeps the conversation index there.
+ *
+ * A sign, not a proof: a download while the drive is away makes that index anew in the empty folder, and everything else a
+ * download writes there too, so nothing on the disk tells the two apart. The one-time repair asks for an older file as well
+ * (./cloud-tail-repair.js). Opening an old message then fetches its file again, into the empty folder: that one file, and
+ * the one on the drive is there again when the drive is.
+ *
+ * @param {string} file - `<root>/<conversation>/<name>`, as the downloader names them
+ * @returns {boolean}
+ */
+export const mediaRootThere = (file) => existsSync(join(dirname(dirname(file)), MEDIA_INDEX_FILE));
 /** Above this many files, `account security status` stops counting and says so. */
 const STATUS_CAP = 50_000;
 
@@ -91,6 +106,10 @@ export function* walkMedia(root, onSkip = () => {}) {
             if (!e.isFile()) continue;
             if (dir === root && (e.name.startsWith(MEDIA_INDEX_FILE) || e.name.startsWith(DEAD_LINKS_FILE))) continue;
             if (e.name.endsWith(".tmp")) continue;
+            if (isRepairCopy(e.name)) {
+                sweepRepairCopy(full);
+                continue;
+            }
             if (isSealLeftover(e.name)) {
                 const target = leftoverTarget(e.name);
                 try {

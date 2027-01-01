@@ -24,6 +24,7 @@ import { serverLogout, reportLogout, lockHolder, describeTrustedDevice } from ".
 import { maskProxy } from "../utils/proxy-helpers.js";
 import { resolveLoginPublicUrl, runQrLogin } from "../core/qr-login-flow.js";
 import { clearKickMarker, kickFile } from "../core/kick-marker.js";
+import { acquireLock, releaseLock } from "../core/lock.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { guardSubcommand } from "../core/confirm-guard.js";
 import { changeProvider, hasKeyring, migrateAccount, rekeyAccount, securityStatus } from "../core/keystore/index.js";
@@ -503,9 +504,14 @@ function registerSecurityCommands(account, program) {
             "Make new keys for the account, re-seal every file and re-encrypt the message database under them (the old keys are kept until it is done)",
         )
         .action(async (ownerId) => {
+            let held = null;
             try {
                 const [id] = targetAccounts(ownerId);
                 refuseWhileDaemon(id);
+                // Held to the end: a daemon that started half way would write under the keys this is about to drop.
+                if (!acquireLock(getAccountDir(id)))
+                    throw new Error(`another process works on the data of ${id}: run again when it is done`);
+                held = getAccountDir(id);
                 if (needsLogin(id)) await loginForKeys(id);
                 // The encrypted stores re-encrypt themselves in rekeyAccount (their handlers, registered by
                 // keystore/stores.js); this reports where each one ended up.
@@ -547,6 +553,8 @@ function registerSecurityCommands(account, program) {
                 );
             } catch (e) {
                 fail(e);
+            } finally {
+                if (held) releaseLock(held);
             }
         });
 

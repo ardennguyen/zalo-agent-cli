@@ -16,6 +16,7 @@ import { BOT_THREAD_PREFIX } from "./zbot/ingest.js";
 import { urlRanges } from "../utils/first-url.js";
 import { classifyServerError, errorCodeOf } from "../zalo/errors.js";
 import { CallUsageError } from "../zalo/kernel/endpoint.js";
+import { isDevicePath } from "../zalo/transfer-sync/message-types.js";
 import { ITEM, LANGUAGES, requestTranslation } from "../zalo/translate.js";
 
 /** The pairs Zalo offers when the account's settings name none, `<from>:<to>`. */
@@ -234,7 +235,9 @@ function translatableText(row, raw) {
     if (!["link", "photo", "video"].includes(row.type) || (row.type !== "link" && albumOf(raw))) return null;
     const caption = typeof raw.content === "string" ? raw.content : (raw.content?.title ?? att?.title);
     // A restored picture without a caption holds a placeholder ("[Hình ảnh]") in its place.
-    return typeof caption === "string" && !/^\[[^\]]*\]$/.test(caption.trim()) ? caption : "";
+    // Nor is the path of the file on the sender's phone one.
+    if (typeof caption !== "string" || isDevicePath(row.type, caption)) return "";
+    return /^\[[^\]]*\]$/.test(caption.trim()) ? "" : caption;
 }
 
 /** Zalo's refusals of a translation, by its number: our code, our words, and whether asking again can help. */

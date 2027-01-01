@@ -352,13 +352,13 @@ one, nothing changes.
   `file` or `link`. The answer is newest first, 50 a page (`limit`), with each message's details, and `cursor` goes back as
   `lastMsgId` for the next page. `senderId`, a period, `query` (a file's name, a link's title or host, accents ignored)
   and `ext` (types of file) narrow it. Links are cards and every text or caption with an address in it.
-    - The stored messages come first, from an index the running server builds once in the background, in short steps, so a
-      long stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
-      keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
-      `onlyOnZalo: true`. With `scan: 0` Zalo is asked nothing.
-    - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
-      1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
-      nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.
+  - The stored messages come first, from an index the running server builds once in the background, in short steps, so a
+    long stretch of plain text costs nothing. Only past the oldest of them is Zalo asked, one request a page: the gallery it
+    keeps of some groups and of My Documents, else the conversation's older messages. An item only Zalo has carries
+    `onlyOnZalo: true`. With `scan: 0` Zalo is asked nothing.
+  - `end` says why nothing follows: `all` (every one was read), `phone` (older ones are only on the phone, as in every
+    1-1 conversation) or `cleared` (they are from before the conversation was deleted). A request that fails hides
+    nothing: the stored items come back with `hasMore: true`, a `note` and `retryAfterMs`.
 - `db export --no-login` never starts a Zalo session: which chats are hidden comes from the list kept on this machine.
 - **Files no message uses are counted**, at most once a day: `leftover: {files, bytes, measuredAt}` in `db usage`, the
   `usage` of `zalo_profile` and the usage answers of the admin API (`null` before the first count). They are kept, unless
@@ -406,14 +406,14 @@ one, nothing changes.
   shares with other accounts, the sum is not known: nothing is deleted for it, the log names the account, and every other
   limit goes on. A grace period that had begun keeps its end date meanwhile, so a purge can follow as soon as the file is
   mended. `GET /zalo/admin/usage` still answers, with the reason in the account's `error`.
-    - The same for `storage.json` and the files of the runtime policy (the account's, a tenant's, its user's). One that could
-      not be read counted as empty, so a purge used 45 days of grace and 14 days of media although the file said more. Now
-      every purge refuses (`CONFIG_UNREADABLE`), also when `quota.graceDays` or `quota.keepMediaDays` in `storage.json`
-      is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read,
-      and one that could not be read is tried again at the next purge, without a restart.
-    - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
-      is neither `purge` nor `keep`. Before, it was deleted.
-    - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
+  - The same for `storage.json` and the files of the runtime policy (the account's, a tenant's, its user's). One that could
+    not be read counted as empty, so a purge used 45 days of grace and 14 days of media although the file said more. Now
+    every purge refuses (`CONFIG_UNREADABLE`), also when `quota.graceDays` or `quota.keepMediaDays` in `storage.json`
+    is no whole number of days. A policy file that breaks while a daemon runs keeps counting as it was last read,
+    and one that could not be read is tried again at the next purge, without a restart.
+  - A left group's history is kept while the file that may say `groups.onLeave: "keep"` cannot be read, and when the value
+    is neither `purge` nor `keep`. Before, it was deleted.
+  - A `retention.outboxDead` in `storage.json` that is not understood keeps the dead webhook deliveries, as the log said.
 - **`account security rekey` keeps the account's policy and bots.** Their files stayed under the old keys, which the
   command then deletes, so the policy counted as empty and the account's Zalo Bots were gone. A sealed file that no key opens is left as it is and named (`skipped`); one that
   cannot be read stops the command with the old keys in place, and the next run finishes.
@@ -483,11 +483,11 @@ one, nothing changes.
 - **The Official Account login file is encrypted.** `oa-credentials.json` (app secret, access and refresh tokens) is
   sealed with the machine's key provider, like the personal account's files. A plain file is sealed the first time a
   command reads it; nothing is lost and no plain copy stays. Before you update:
-    - **An older version cannot read the sealed file.** Stop and update every program that uses the folder. To go back,
-      move `oa-credentials.json` and `keyring.json` away and run `oa login` on the older version.
-    - **A Linux server without a desktop keyring needs a key provider** (`docs/security.md` §4). Without one the `oa` and
-      `zbs` commands stop with an error and leave the file as it is. Cron jobs need the same key settings.
-    - **Back up `keyring.json` together with the file.**
+  - **An older version cannot read the sealed file.** Stop and update every program that uses the folder. To go back,
+    move `oa-credentials.json` and `keyring.json` away and run `oa login` on the older version.
+  - **A Linux server without a desktop keyring needs a key provider** (`docs/security.md` §4). Without one the `oa` and
+    `zbs` commands stop with an error and leave the file as it is. Cron jobs need the same key settings.
+  - **Back up `keyring.json` together with the file.**
 - **On a host that serves several users, `zalo_official` reaches no stored login until the operator assigns it** with
   `ZALO_OFFICIAL_LOGINS_<ownId>`. Every account's agent could use every Official Account of the machine. A host counts as
   one when it has files in `users/` or `tenants/`; on your own machine nothing changes.
@@ -710,26 +710,25 @@ The slow download queue was reported and first fixed by [@kenshei](https://githu
 - **Messages say whom they tag, and pictures which album they belong to.** `zalo_get_history` and `msg history --json`
   carry `mentions` (also on live messages) and `album` (`{id, index, count}`).
 - **Contacts can be shown as Zalo shows them.** `details: true` (off by default, so an agent's replies do not grow) adds:
-    - `zalo_friend` `list`: `avatar`, `birthday`, `business`, `official`; `received_requests` and `sent_requests`:
-      `avatar`, `business` and `source`, where the request came from (`phone`, `group`, `card`, `qr`, `username`, ...; a
-      number with no word yet is `other` with `sourceCode`).
-    - `zalo_get_group_members`: `avatar` and `role` (`owner`, `admin`, `member`).
-    - `zalo_group` `invite_boxes`: `avatar`, `totalMember`, `inviterId`, `inviterAvatar`, `expiresAt`; `pending`: `avatar` and
-      `addedBy`.
+  - `zalo_friend` `list`: `avatar`, `birthday`, `business`, `official`; `received_requests` and `sent_requests`:
+    `avatar`, `business` and `source`, where the request came from (`phone`, `group`, `card`, `qr`, `username`, ...; a
+    number with no word yet is `other` with `sourceCode`).
+  - `zalo_get_group_members`: `avatar` and `role` (`owner`, `admin`, `member`).
+  - `zalo_group` `invite_boxes`: `avatar`, `totalMember`, `inviterId`, `inviterAvatar`, `expiresAt`; `pending`: `avatar` and
+    `addedBy`.
 
-    `group members --details` gives the same as the tool, and `friend recommendations` and `friend sent-requests` with
-    `--json` carry `source` beside the fields they already had.
-
+  `group members --details` gives the same as the tool, and `friend recommendations` and `friend sent-requests` with
+  `--json` carry `source` beside the fields they already had.
 - **Messages carry what a chat screen draws**, the same in `zalo_get_history`, `zalo_get_messages`,
   `zalo_wait_for_message`, the webhook and `msg history --json`:
-    - always, only when set: `forwarded` (`true`), `urgency` (`important`, `urgent`), `countUnread` (`false` when Zalo does
-      not count the message as unread; the unread counts leave it out too), `expiresAt` (epoch ms, for a message with an
-      auto-delete time; the cache still keeps it), and in `replyTo` the quoted message's `type` and the quoted `part`.
-    - with `details: true` (`msg history --details`): `media` (address, small picture, width, height, a video's duration),
-      `file` (`name` with its extension, `ext`, `folder`), `link` (`url`, `title`, `description`, `thumb`, `site`,
-      `caption`), `contact` (`userId`, `name`, `phone`, `avatar`), `location` (`lat`, `lng`, `title`, `address`) and
-      `replyTo.thumb`; and on this account's own messages `seenBy` and `deliveredTo` (user ids; someone who read a message
-      is only in `seenBy`), kept from the receipts the listener saw.
+  - always, only when set: `forwarded` (`true`), `urgency` (`important`, `urgent`), `countUnread` (`false` when Zalo does
+    not count the message as unread; the unread counts leave it out too), `expiresAt` (epoch ms, for a message with an
+    auto-delete time; the cache still keeps it), and in `replyTo` the quoted message's `type` and the quoted `part`.
+  - with `details: true` (`msg history --details`): `media` (address, small picture, width, height, a video's duration),
+    `file` (`name` with its extension, `ext`, `folder`), `link` (`url`, `title`, `description`, `thumb`, `site`,
+    `caption`), `contact` (`userId`, `name`, `phone`, `avatar`), `location` (`lat`, `lng`, `title`, `address`) and
+    `replyTo.thumb`; and on this account's own messages `seenBy` and `deliveredTo` (user ids; someone who read a message
+    is only in `seenBy`), kept from the receipts the listener saw.
 - **Live messages say as much as the history**: `voice`, `fileSize`, `sticker`, `styles` and `album` too.
   `msg history --json` carries `cliMsgId`, `msgStatus`, `replyTo` and `hasAttachment`, as the tool.
 - **`zalo_friend` `suggestions`** lists the people Zalo suggests as friends (`limit`, `details`).
@@ -888,14 +887,13 @@ The slow download queue was reported and first fixed by [@kenshei](https://githu
   made for friends or strangers with an earlier version.**
 - **Changing one thing no longer resets the rest.** Zalo's updates replace the whole item, so each is now read first, what
   is not given is sent back as it was, and nothing is changed when it cannot be read:
-    - an auto-reply rule keeps its text, window, days, audience and on or off state (an update used to turn a disabled rule
-      on, for everyone, for a year);
-    - a quick message keeps its picture (`--remove-photo`, `removePhoto` take it away);
-    - a product keeps its photos, creation time and other fields (`--no-photos`, `photoUrls: []` take the photos away);
-    - a renamed catalog keeps its cover.
+  - an auto-reply rule keeps its text, window, days, audience and on or off state (an update used to turn a disabled rule
+    on, for everyone, for a year);
+  - a quick message keeps its picture (`--remove-photo`, `removePhoto` take it away);
+  - a product keeps its photos, creation time and other fields (`--no-photos`, `photoUrls: []` take the photos away);
+  - a renamed catalog keeps its cover.
 
-    In these updates every field is now optional.
-
+  In these updates every field is now optional.
 - **`profile update` never makes up a birthday or a gender.** With none in the profile it sent 2000-01-01 and male; it is
   now refused and says what to give. A business account's description, category, address, website and email are sent back
   with the change instead of being left empty.
@@ -1063,14 +1061,14 @@ Each one is described in its section below.
    `{url, name?}` or `{data, name, mimeType?}`.
 2. **Agents and bots answering a message send `forMsgId`** (the message's `msgId`) where they sent `callId`.
 3. **Check how people call your agents** (`docs/configuration.md`, "Agents sharing one account"):
-    - Give each routed agent the trigger words people type, on its routes (`word` / `words`), and take agents' names out
-      of `routing.callNames`: an agent's short name and its call names no longer call it.
-    - In groups, people mention the account first (`@Account #dev …`). A reply to an agent's own message still reaches
-      it without a mention.
-    - To keep 3.x's mention behavior, set `routing.mentionCalls` to `{"self": true, "all": false}`.
-    - `voice` (`assistant` or `me`) on an agent (`routing.agents[i].voice`) or a Behaviour group
-      (`routing.access.groups[j].voice`) says how it speaks to people. An agent with none keeps what `routing.marks` and
-      `markDisplay` said (both still accepted, mapped on read); set `voice` to make it explicit.
+   - Give each routed agent the trigger words people type, on its routes (`word` / `words`), and take agents' names out
+     of `routing.callNames`: an agent's short name and its call names no longer call it.
+   - In groups, people mention the account first (`@Account #dev …`). A reply to an agent's own message still reaches
+     it without a mention.
+   - To keep 3.x's mention behavior, set `routing.mentionCalls` to `{"self": true, "all": false}`.
+   - `voice` (`assistant` or `me`) on an agent (`routing.agents[i].voice`) or a Behaviour group
+     (`routing.access.groups[j].voice`) says how it speaks to people. An agent with none keeps what `routing.marks` and
+     `markDisplay` said (both still accepted, mapped on read); set `voice` to make it explicit.
 4. **Skills:** install them with the wrapper's `zalo-mcp init --skills claude|agents|both` (`--cli` adds `zalo-cli` for
    a shell agent), and remove an older copy of `skill/` from a client's skills folder. Links or scripts that read
    `skill/…` move to `skills/zalo-cli/references/…` or `docs/cli-guide.md`.
@@ -1338,7 +1336,7 @@ Each one is described in its section below.
   at most once an hour. A running daemon cleans up shortly after start and then daily: a grant unused for 30 days is
   revoked, a self-registered client with no live grant and unused for 30 days is removed (clients made through the
   access API or configured never are), an API key unused for 90 days is revoked unless made with `keep` (`POST
-.../api-keys` `{keep}`, `PUT .../api-keys/<keyId>` `{keep}`). Every grant, client and key lists `removeAfter`. Each
+  .../api-keys` `{keep}`, `PUT .../api-keys/<keyId>` `{keep}`). Every grant, client and key lists `removeAfter`. Each
   removal is audited with ids only and listed by the new `GET /access/<ownId>/removals` (and the summary's `removals`).
 - **Signing in again with the same app no longer leaves a stale twin.** An app that registers again with the same name
   and redirect URIs and no secret gets its earlier client back, and its new grant replaces its earlier grant for the
@@ -1386,9 +1384,9 @@ Each one is described in its section below.
 
 - **A daemon's log holds no private content.** Message text and previews, names of senders, contacts, groups and conversations, phone numbers, emails, users' file names and model output are written through `priv()` (`src/core/log-privacy.js`) and leave the log sink as `‹private N chars›`: `daemon.log`, and the stderr of a foreground `mcp start`, `listen` or `fleet serve` (a service manager's journal, an MCP client's log). A line still says ids, kinds, counts, sizes, durations and codes. Changed: `listen`'s per-event debug line (it was the whole event, text included) now says the event, its conversation and message id, and the rest as private; the query string of the HTTP request line is private; a sync stage's parameters and result show numbers and code words, any other text as private. A CLI in a terminal (`msg list`, `mcp wait`, a foreground `listen`'s own event output) is unchanged. `npm test` fails on a daemon log call that writes a message's text, a name, a phone number, a title, an email or a file name outside `priv()`.
 - **Chats stay unread unless someone asks to mark them read.** The account owner keeps track of what he has not read himself on his phone and computers, so a read mark on Zalo is now asked for, never a side effect:
-    - **CLI:** `conv read` (with `--mark-only` too) and `msg seen` need **`--read`**. Without it they send nothing, say the chat was left unread and how to mark it (`--json`: `{success: true, threadId, threadType, markedRead: false, leftUnread: true, note}`), and exit 0. A script that marks chats read adds `--read`.
-    - **The policy key `readMarks`** (`off` by default, `on` for a fully automatic customer-service account; also `mcp-config.json` `readMarks` and `ZALO_MCP_READ_MARKS[_<ownId>]`, live, in the admin API's effective settings): whether the agents and add-ons working on the account may mark its chats read on their own. Nothing in the engine marks a chat read by itself either way (the listener sends delivered receipts only, as before). `zalo_conversation` `read` and `seen` still mark when called, and their reply adds `readMarks` and `readMarksSource`; with `off` its `note` says nothing marks the account's chats read on its own and to mark one only when the owner wants it. The MCP instructions tell every agent to leave chats unread unless the owner asked or turned read marks on.
-    - **Not the local cursor:** `zalo_mark_read` (and `mcp mark-read`) only move a consumer's cursor in the server's buffer, as before; they never mark anything on Zalo and ignore `readMarks`.
+  - **CLI:** `conv read` (with `--mark-only` too) and `msg seen` need **`--read`**. Without it they send nothing, say the chat was left unread and how to mark it (`--json`: `{success: true, threadId, threadType, markedRead: false, leftUnread: true, note}`), and exit 0. A script that marks chats read adds `--read`.
+  - **The policy key `readMarks`** (`off` by default, `on` for a fully automatic customer-service account; also `mcp-config.json` `readMarks` and `ZALO_MCP_READ_MARKS[_<ownId>]`, live, in the admin API's effective settings): whether the agents and add-ons working on the account may mark its chats read on their own. Nothing in the engine marks a chat read by itself either way (the listener sends delivered receipts only, as before). `zalo_conversation` `read` and `seen` still mark when called, and their reply adds `readMarks` and `readMarksSource`; with `off` its `note` says nothing marks the account's chats read on its own and to mark one only when the owner wants it. The MCP instructions tell every agent to leave chats unread unless the owner asked or turned read marks on.
+  - **Not the local cursor:** `zalo_mark_read` (and `mcp mark-read`) only move a consumer's cursor in the server's buffer, as before; they never mark anything on Zalo and ignore `readMarks`.
 
 #### Fixed
 
@@ -1397,11 +1395,11 @@ Each one is described in its section below.
 - **The event-loop watchdog of a restore.** Its result, its progress events and `zalo_sync_status` (`eventLoop: {maxMs, p99Ms}`) say how long the main thread's event loop waited at worst while it ran; the stage log says it at the end (a warning from 200 ms). The result's `store` says where the batches were stored, how many transactions it took and the longest one.
 - **The other background work hands the loop back too.** The quota/retention pass of a daemon (`retention.purgeEvery`, `db purge` through the daemon) purges in steps of at most 500 messages, with the event loop handed back between steps and between slices of the files it removes, and checkpoints without waiting for another writer; an age rule over a year of messages was one DELETE that held the loop for seconds. The offline backlog the self-heal fetches after a drop (thousands of rows after hours offline) is stored with the loop handed back every 50 ms. A page of the zCloud queue, a burst of delivered/seen receipts, a read-state or pin control naming many conversations, the reactions placed after a drain and a batch of contact-name titles are each written in one commit instead of one per row (every commit is a synced write); a first alias load's titles go in bounded transactions.
 - **Nothing else a daemon does beside its live handling holds it either.**
-    - **The search index is built beside the daemon.** On a database without it (an older engine's, or a large restore), the first search folded and indexed every message inline: 18 s on 421,000 messages. A daemon (`mcp`, `listen`) now builds it at start in a worker thread on its own connection, a short step at a time and never while the main thread is busy; its searches build nothing themselves. A `zalo_search_messages` that comes while it is built waits for it (up to 20 s, without holding the daemon) and is then refused with how far the build is ("try the search again in a minute"). `msg search` outside a daemon builds it as before.
-    - **A large "delete conversation" is applied in steps.** One with more than 1,000 cached messages raises the conversation's delete marker at once (nothing at or before the cut is stored again) and removes the messages 500 at a time, with the event loop handed back between steps; a smaller one is applied at once, as before. Its `deleted` count is the messages it removes.
-    - **The media download of a live attachment reads less.** The list of links known dead and the media folder's conversation index are kept in memory while their files are unchanged (read again when another process wrote them), the index is rewritten only when a name changed, and a run for one conversation reads that conversation's name only, not every conversation's.
-    - **The reaction drain writes a page in one commit**, not one per reaction.
-    - **A sender's rows are filled in bounded steps.** The user id and name of a sender resolved after a restore (and the deferred fill-in) update at most 500 of that sender's messages per step, so a sender of tens of thousands of messages never holds the database.
+  - **The search index is built beside the daemon.** On a database without it (an older engine's, or a large restore), the first search folded and indexed every message inline: 18 s on 421,000 messages. A daemon (`mcp`, `listen`) now builds it at start in a worker thread on its own connection, a short step at a time and never while the main thread is busy; its searches build nothing themselves. A `zalo_search_messages` that comes while it is built waits for it (up to 20 s, without holding the daemon) and is then refused with how far the build is ("try the search again in a minute"). `msg search` outside a daemon builds it as before.
+  - **A large "delete conversation" is applied in steps.** One with more than 1,000 cached messages raises the conversation's delete marker at once (nothing at or before the cut is stored again) and removes the messages 500 at a time, with the event loop handed back between steps; a smaller one is applied at once, as before. Its `deleted` count is the messages it removes.
+  - **The media download of a live attachment reads less.** The list of links known dead and the media folder's conversation index are kept in memory while their files are unchanged (read again when another process wrote them), the index is rewritten only when a name changed, and a run for one conversation reads that conversation's name only, not every conversation's.
+  - **The reaction drain writes a page in one commit**, not one per reaction.
+  - **A sender's rows are filled in bounded steps.** The user id and name of a sender resolved after a restore (and the deferred fill-in) update at most 500 of that sender's messages per step, so a sender of tens of thousands of messages never holds the database.
 - A Zalo Bot's reply to the owner's own chat with it, which also arrives in the account's personal chats, no longer reaches the agents as a new message (it started a run answering the assistant's own reply).
 - `routing.ownerPhones` reaches the router: the owner's other accounts by phone count as the owner's (the key was checked but never read).
 - **A route naming a Zalo label opens its conversations at once after a start.** Under per-agent privacy, the first calls of the route's agent (or observer) after the daemon started were refused `NOT_ROUTED` in a conversation carrying the label (read, send, `zalo_inbox`), and the first message there went to the default route, until the account's labels had been read. A privacy check and the routing of a message now wait for the labels the first time a route naming one applies (at most 5 seconds); a failed read is tried again after 30 seconds. A route naming the conversation itself already granted it before any message.
@@ -1741,7 +1739,7 @@ A security release for the MCP server's OAuth, the official-API logins and movin
 - `oa login` and `social login` no longer end on a stray request to their callback (wrong `state`, no code): it gets 400 and the login keeps waiting. `social login` requires `state`. Both wait 5 minutes by default (`--timeout`), and a token request gives up after 30 seconds.
 - `oa login`, `oa init`, `social setup` and `social login` take the app secret from `ZALO_OA_APP_SECRET` / `ZALO_SOCIAL_APP_SECRET` or a prompt that does not echo, so it stays out of the process list. The OA data folder is created readable by its owner only, and DPoP proofs carry a random `jti`.
 - A keyring protected with `account security provider passphrase --passphrase-file <file>` and moved to another machine now opens with the systemd credential there when the recorded file does not exist.
-- `sync-media` and the media step of `sync` no longer seem to hang. A link that is gone is no longer sent for renewal (that call never succeeded and could wait forever), so a run moves through dead links in seconds; every download stops at its `--timeout` however it stalls, and the run carries on; a progress line follows every 50 files finished, failed ones included, with saved, failed and size; Ctrl+C stops at once and a re-run picks up the rest. The summary names how gone links were seen (`HTTP 404/410`, a lapsed-signature body) and counts downloads that never answered. A link that answered 404/410 is remembered (sealed, as a hash, in the account's media folder) and skipped without a request on later runs as _known dead_; a new link from a later sync is tried as usual, and `sync-media --retry-dead` asks again for all of them.
+- `sync-media` and the media step of `sync` no longer seem to hang. A link that is gone is no longer sent for renewal (that call never succeeded and could wait forever), so a run moves through dead links in seconds; every download stops at its `--timeout` however it stalls, and the run carries on; a progress line follows every 50 files finished, failed ones included, with saved, failed and size; Ctrl+C stops at once and a re-run picks up the rest. The summary names how gone links were seen (`HTTP 404/410`, a lapsed-signature body) and counts downloads that never answered. A link that answered 404/410 is remembered (sealed, as a hash, in the account's media folder) and skipped without a request on later runs as *known dead*; a new link from a later sync is tried as usual, and `sync-media --retry-dead` asks again for all of them.
 - The `za` wrapper (`fleet generate`, `docs/config-samples/systemd/za`) now passes Ctrl+C and a stop (SIGINT/SIGTERM) on to the command it runs: the one-off service gets its own name and the signal is sent to it, where before it never reached the command and a stopped `za` left it running. The command's exit code is still `za`'s. Reinstall `/usr/local/bin/za` from the new sample to get it.
 
 #### Added
@@ -1751,12 +1749,13 @@ A security release for the MCP server's OAuth, the official-API logins and movin
 - Settings: `session.renew` `{enabled, daysBefore, linkTtl}` in `mcp-config.json` (and per account), `ZALO_SESSION_RENEW[_<ownId>]=off`, `ZALO_SESSION_RENEW_DAYS[_<ownId>]`, and `session.renew.*` in the runtime policy. Without a public address the event carries `renewHint` instead of a link.
 - `fleet status` shows `renewing` in LOGIN ENDS while a renewal link is open, and `--check` points at the link.
 - The approval, PIN and status pages share the QR login page's design and its English | Tiếng Việt switch. The OAuth approve page says which app asks, for which account, what it will be able to do, and the host it returns to; `?lang=vi` opens any page in Vietnamese, and a choice made on one page is kept for the others. Their style and script carry a per-response nonce: the pages no longer allow inline styles.
-- **`sync-media` and the media step of `sync` no longer ask Zalo's servers for files they no longer keep.** A file is kept about 14 days after its message (7 days for a file over 100 MB); past that, a file gets no request and is sorted locally: _kept in zCloud_ when the local zCloud index lists it, else _gone_, recorded so later runs skip it for free. My Cloud is exempt. A run over months of restored history now takes seconds instead of hours of 404s. `--all-ages` asks anyway; the summary and progress lines count `old in zCloud` and `old gone`.
+- **`sync-media` and the media step of `sync` no longer ask Zalo's servers for files they no longer keep.** A file is kept about 14 days after its message (7 days for a file over 100 MB); past that, a file gets no request and is sorted locally: *kept in zCloud* when the local zCloud index lists it, else *gone*, recorded so later runs skip it for free. My Cloud is exempt. A run over months of restored history now takes seconds instead of hours of 404s. `--all-ages` asks anyway; the summary and progress lines count `old in zCloud` and `old gone`.
 - `sync-media --from-zcloud`: fetch the files kept in zCloud from there (those past the window first, and a fresh file whose link failed), decrypted with the account's cloud key, which is read at run time (`--key-stdin` or `--key-prompt`) and held for that run only — never written, logged or put in `--json` output. Only on a zCloud plan. Files land in the usual `media/<threadId>/` folder. `zalo_view_media` never takes the key: for such a file it names the command to run.
 
 #### Known limits
 
 - The zCloud source of `sync-media --from-zcloud` is tested offline only: a live test needs the account's cloud key, which only the owner's phone holds. Getting the key from the phone, as Zalo does, needs this tool to be an end-to-end-encryption device of the account, which it is not; the key has to be given by hand.
+
 
 ## [3.0.0] — 2026-11-15
 
@@ -2314,16 +2313,16 @@ Every `oa` request was checked against Zalo's current Official Account docs and 
 
 ### New commands (`86683a0`)
 
-| Group        | Commands                                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `msg`        | `typing`, `report`, `link-preview`, `scan-url`                                                                                  |
-| `friend`     | `qr`, `common-groups`, `biz`, `block-feed [--unblock]`                                                                          |
-| `group`      | `link-preview <link>` (see a group from its invite link before joining), `invite-info <groupId>` (a pending invitation)         |
-| `conv`       | `muted`                                                                                                                         |
-| `profile`    | `active on\|off`, `lang vi\|en`, `lost-focus`                                                                                   |
-| `catalog`    | `register on\|off`                                                                                                              |
-| `bank` (new) | `list`, `accounts`, `add`, `update`, `remove` — your saved bank accounts and the bank directory                                 |
-| `listen`     | `--events typing,upload` — two opt-in event types: someone is typing, and Zalo finished processing a video or file you uploaded |
+| Group | Commands |
+|---|---|
+| `msg` | `typing`, `report`, `link-preview`, `scan-url` |
+| `friend` | `qr`, `common-groups`, `biz`, `block-feed [--unblock]` |
+| `group` | `link-preview <link>` (see a group from its invite link before joining), `invite-info <groupId>` (a pending invitation) |
+| `conv` | `muted` |
+| `profile` | `active on\|off`, `lang vi\|en`, `lost-focus` |
+| `catalog` | `register on\|off` |
+| `bank` (new) | `list`, `accounts`, `add`, `update`, `remove` — your saved bank accounts and the bank directory |
+| `listen` | `--events typing,upload` — two opt-in event types: someone is typing, and Zalo finished processing a video or file you uploaded |
 
 The CLI now has 212 commands.
 
@@ -2344,15 +2343,14 @@ Adds native file and media attachment support (`filePath` and `files`) to the `z
 ### What's New
 
 #### File & Image Attachments in `zalo_send_message` (`b38ce59`)
-
 - **New `filePath` and `files` Parameters on `zalo_send_message`**:
-    - `filePath` (`string`, optional): Absolute local file path to attach (image, PDF, document, archive, video, or audio).
-    - `files` (`string[]`, optional): Array of absolute local file paths to attach in a single call.
-    - `message` (`string`, optional when `filePath` or `files` is provided): Optional text caption sent alongside the attachment(s), or standalone text message when no files are attached.
+  - `filePath` (`string`, optional): Absolute local file path to attach (image, PDF, document, archive, video, or audio).
+  - `files` (`string[]`, optional): Array of absolute local file paths to attach in a single call.
+  - `message` (`string`, optional when `filePath` or `files` is provided): Optional text caption sent alongside the attachment(s), or standalone text message when no files are attached.
 - **Pre-Flight File Validation**:
-    - Verifies every path in `filePath` / `files` exists and is a regular file (`fs.statSync`) before invoking `api.sendMessage({ msg, attachments }, threadId, type)`, returning a clear `isError: true` response if a path is missing or is a directory.
+  - Verifies every path in `filePath` / `files` exists and is a regular file (`fs.statSync`) before invoking `api.sendMessage({ msg, attachments }, threadId, type)`, returning a clear `isError: true` response if a path is missing or is a directory.
 - **No More CLI Fallback for Media**:
-    - AI agents connected over stdio or remote Streamable HTTP (`/mcp`) can now send screenshots, generated images, PDFs, and documents directly through the `zalo_send_message` MCP tool without shelling out to `zalo-agent msg send -f` or opening a competing session.
+  - AI agents connected over stdio or remote Streamable HTTP (`/mcp`) can now send screenshots, generated images, PDFs, and documents directly through the `zalo_send_message` MCP tool without shelling out to `zalo-agent msg send -f` or opening a competing session.
 
 ## [2.5.0] — 2026-10-19
 
@@ -2361,56 +2359,50 @@ Major release bringing **OAuth 2.0 / 2.1 + PKCE Authorization Server**, **native
 ### Highlights & New Features
 
 #### 1. Built-In OAuth 2.0 / 2.1 Authorization Server for Cloud AI & CRM Connectors
-
 - **Full MCP OAuth 2.1 Discovery & Endpoints**:
-    - `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`) — RFC 9728 Protected Resource Metadata with `resource_name: "Zalo Agent MCP"` and `WWW-Authenticate: Bearer resource_metadata=".../mcp"` on `401` responses.
-    - `GET /.well-known/oauth-authorization-server` — RFC 8414 Authorization Server Metadata (`authorization_code`, `refresh_token`, `S256` PKCE, `client_secret_post`, `client_secret_basic`, `none`).
-    - `POST /register` — RFC 7591 Dynamic Client Registration (DCR) for zero-config clients.
-    - `GET /authorize` & `POST /authorize` — Interactive dark-mode HTML consent page + auto-redirect for pre-registered clients (`client_id` + `client_secret`) and Google Account Linking (`GAL`).
-    - `POST /token` — Authorization code exchange (`PKCE S256` + `client_secret` validation) and `refresh_token` rotation (`30-day` access tokens, `365-day` refresh tokens).
-    - `POST /revoke` — RFC 7009 token revocation.
+  - `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/mcp`) — RFC 9728 Protected Resource Metadata with `resource_name: "Zalo Agent MCP"` and `WWW-Authenticate: Bearer resource_metadata=".../mcp"` on `401` responses.
+  - `GET /.well-known/oauth-authorization-server` — RFC 8414 Authorization Server Metadata (`authorization_code`, `refresh_token`, `S256` PKCE, `client_secret_post`, `client_secret_basic`, `none`).
+  - `POST /register` — RFC 7591 Dynamic Client Registration (DCR) for zero-config clients.
+  - `GET /authorize` & `POST /authorize` — Interactive dark-mode HTML consent page + auto-redirect for pre-registered clients (`client_id` + `client_secret`) and Google Account Linking (`GAL`).
+  - `POST /token` — Authorization code exchange (`PKCE S256` + `client_secret` validation) and `refresh_token` rotation (`30-day` access tokens, `365-day` refresh tokens).
+  - `POST /revoke` — RFC 7009 token revocation.
 - **Google Gemini Connected Apps & Claude Custom Connectors Support**:
-    - Supports `ACCESS_VIEW_MANAGE_MCP_CONTENT` scope alongside `mcp:tools` (`--oauth-scopes`).
-    - Handles `HEAD`, `GET`, `POST`, and `DELETE` on `/mcp` for Streamable HTTP session management and connector health probes.
+  - Supports `ACCESS_VIEW_MANAGE_MCP_CONTENT` scope alongside `mcp:tools` (`--oauth-scopes`).
+  - Handles `HEAD`, `GET`, `POST`, and `DELETE` on `/mcp` for Streamable HTTP session management and connector health probes.
 - **Multi-Client & Concurrent Consumer Support (`oauth.clients[]`)**:
-    - Register multiple static OAuth clients (`id`, `secret`, `name`, `redirectUris`) in `mcp-config.json` alongside `--oauth-client-id` / `--oauth-client-secret` and `--auth <bearer-token>`, enabling Claude, Gemini, ChatGPT, Antigravity, and external CRM services to connect simultaneously to a single daemon.
+  - Register multiple static OAuth clients (`id`, `secret`, `name`, `redirectUris`) in `mcp-config.json` alongside `--oauth-client-id` / `--oauth-client-secret` and `--auth <bearer-token>`, enabling Claude, Gemini, ChatGPT, Antigravity, and external CRM services to connect simultaneously to a single daemon.
 
 #### 2. Native HTTPS / TLS Server (`--cert`, `--key`) & Dual-Port Binding
-
 - **`zalo-agent mcp start --http <port> --cert <fullchain.pem> --key <privkey.pem>`**:
-    - Serves MCP and OAuth endpoints directly over native Node.js `https` without requiring an external reverse proxy.
-    - When TLS is enabled on a custom port (e.g., `--http 3100`), automatically attempts to bind port `443` in parallel so cloud connectors that enforce standard HTTPS port `443` and LAN clients using `:3100` work simultaneously.
+  - Serves MCP and OAuth endpoints directly over native Node.js `https` without requiring an external reverse proxy.
+  - When TLS is enabled on a custom port (e.g., `--http 3100`), automatically attempts to bind port `443` in parallel so cloud connectors that enforce standard HTTPS port `443` and LAN clients using `:3100` work simultaneously.
 
 #### 3. Per-Account OAuth, Auth, and HMAC-Signed Webhook Configuration
-
 - **Per-Account Overrides in `mcp-config.json` and `.env`**:
-    - Configure `accounts.<accountId>.authToken`, `accounts.<accountId>.oauth`, `accounts.<accountId>.webhook`, and `accounts.<accountId>.webhookSecret` in `mcp-config.json` so multiple `mcp start --account <id>` daemons share one config file with isolated credentials and ports.
-    - Automatic `.env` loading (`~/.zalo-agent-cli/.env`, current directory `.env`, or `--env-file <path>`) with per-account suffix resolution (`ZALO_MCP_AUTH_TOKEN_<accountId>`, `ZALO_MCP_OAUTH_CLIENT_ID_<accountId>`, `ZALO_MCP_OAUTH_CLIENT_SECRET_<accountId>`, `ZALO_WEBHOOK_SECRET_<accountId>`).
+  - Configure `accounts.<accountId>.authToken`, `accounts.<accountId>.oauth`, `accounts.<accountId>.webhook`, and `accounts.<accountId>.webhookSecret` in `mcp-config.json` so multiple `mcp start --account <id>` daemons share one config file with isolated credentials and ports.
+  - Automatic `.env` loading (`~/.zalo-agent-cli/.env`, current directory `.env`, or `--env-file <path>`) with per-account suffix resolution (`ZALO_MCP_AUTH_TOKEN_<accountId>`, `ZALO_MCP_OAUTH_CLIENT_ID_<accountId>`, `ZALO_MCP_OAUTH_CLIENT_SECRET_<accountId>`, `ZALO_WEBHOOK_SECRET_<accountId>`).
 - **HMAC-SHA256 Signed Webhooks (`--webhook-secret <secret>`)**:
-    - Supported on both `zalo-agent listen` and `zalo-agent mcp start`.
-    - Computes `HMAC-SHA256(secret, "${timestamp}.${rawBody}")` and attaches `X-Zalo-Timestamp`, `X-Zalo-Signature: sha256=<hex>`, and `X-Zalo-Account-Id` headers on every webhook `POST`.
+  - Supported on both `zalo-agent listen` and `zalo-agent mcp start`.
+  - Computes `HMAC-SHA256(secret, "${timestamp}.${rawBody}")` and attaches `X-Zalo-Timestamp`, `X-Zalo-Signature: sha256=<hex>`, and `X-Zalo-Account-Id` headers on every webhook `POST`.
 
 #### 4. Two New MCP Tools (23 Total)
-
 - **`zalo_wait_for_message`**:
-    - Zero-CPU long-poll MCP tool (`timeout` `1..120s`, optional `threadId`, `since` cursor) that blocks until the next watched Zalo message arrives or returns immediately if an unread message is already buffered after `since`.
+  - Zero-CPU long-poll MCP tool (`timeout` `1..120s`, optional `threadId`, `since` cursor) that blocks until the next watched Zalo message arrives or returns immediately if an unread message is already buffered after `since`.
 - **`zalo_label`**:
-    - Full conversation label management (`action: "list" | "add" | "remove"`, `labelId`, `labelTitle`, `threadId`) for CRM tagging and workflow automation directly from MCP.
+  - Full conversation label management (`action: "list" | "add" | "remove"`, `labelId`, `labelTitle`, `threadId`) for CRM tagging and workflow automation directly from MCP.
 
 #### 5. Headless Background Daemon Management (`-d, --daemon`, `--stop`, `--status`)
-
 - **`zalo-agent listen` & `zalo-agent mcp start --http <port>`**:
-    - `-d, --daemon`: Spawns a detached background daemon, waits for health verification (`daemon.lock` + `daemon-channel.json`), and prints PID and log file path (`~/.zalo-agent-cli/accounts/<ownId>/logs/daemon.log`).
-    - `--status`: Reports live daemon state, PID, mode (`listen` / `mcp`), uptime, and loopback channel port.
-    - `--stop`: Cleanly stops the running daemon for the target account.
+  - `-d, --daemon`: Spawns a detached background daemon, waits for health verification (`daemon.lock` + `daemon-channel.json`), and prints PID and log file path (`~/.zalo-agent-cli/accounts/<ownId>/logs/daemon.log`).
+  - `--status`: Reports live daemon state, PID, mode (`listen` / `mcp`), uptime, and loopback channel port.
+  - `--stop`: Cleanly stops the running daemon for the target account.
 
 ### Bug Fixes & Improvements
-
 - **Default `listen` Event Types (`1863178`)**: Expanded default `zalo-agent listen -e, --events` from `message` only to all 5 event types (`message,friend,group,reaction,read`).
 - **Profile & Account Registry Name Sync (`7f3fbe9`)**: `profile update`, `profile me`, and `whoami` automatically update the cached display name in `accounts.json`.
 - **Live & Sync Name Resolution + Duplicate Message Cleanup (`7a8c0cf`)**:
-    - Automatically refreshes DM, group, and self display names in `zalo.db` during live WebSocket events and `sync`.
-    - Deduplicates messages sharing the same `(account_id, thread_id, client_id)` when syncing across devices.
+  - Automatically refreshes DM, group, and self display names in `zalo.db` during live WebSocket events and `sync`.
+  - Deduplicates messages sharing the same `(account_id, thread_id, client_id)` when syncing across devices.
 
 ## [2.2.2] — 2026-10-16
 
@@ -2419,18 +2411,16 @@ Real-time event-driven push and zero-CPU long-polling for `zalo-agent mcp start`
 ### What's New
 
 #### Real-Time Webhook Push on MCP (`-w, --webhook <url>`)
-
 - **`zalo-agent mcp start -w, --webhook <url>`** (or `"webhook"` in `~/.zalo-agent-cli/mcp-config.json`):
-    - Immediately `POST`s each watched incoming message (live or recovered by `self-heal`) as JSON (`{"event":"message","accountId":"<ownId>",...normalized}`) to your webhook endpoint with a 5-second timeout (fire-and-forget, never blocking the listener).
-    - Lets external orchestrators (n8n, Make, LangGraph, custom CRM backends) wake up and call the MCP server only when a real Zalo message arrives.
+  - Immediately `POST`s each watched incoming message (live or recovered by `self-heal`) as JSON (`{"event":"message","accountId":"<ownId>",...normalized}`) to your webhook endpoint with a 5-second timeout (fire-and-forget, never blocking the listener).
+  - Lets external orchestrators (n8n, Make, LangGraph, custom CRM backends) wake up and call the MCP server only when a real Zalo message arrives.
 
 #### Built-In Zero-CPU Long-Polling (`GET /events/wait`) on MCP HTTP
-
 - **`GET /events/wait?timeout=<1..300>&threadId=<id>&since=<cursor>`**:
-    - Exposed on the MCP HTTP server (`--http <port>`) and protected by the same `--auth <token>` bearer authentication as `POST /mcp`.
-    - If a buffered message after `since` is already present (e.g., arrived while the AI agent was replying to the previous message), returns `200 OK` immediately (`0 ms`).
-    - Otherwise blocks at `0%` CPU until the next watched message arrives on the Zalo WebSocket (`{"status":"message","message":{...},"cursor":N}`), or returns `{"status":"timeout","message":null,"cursor":N}` when `timeout` expires.
-    - Ideal for LAN/remote MCP servers and AI coding sessions (Antigravity, Claude Code) — requires zero inbound firewall ports on the client machine and zero wasted LLM polling turns.
+  - Exposed on the MCP HTTP server (`--http <port>`) and protected by the same `--auth <token>` bearer authentication as `POST /mcp`.
+  - If a buffered message after `since` is already present (e.g., arrived while the AI agent was replying to the previous message), returns `200 OK` immediately (`0 ms`).
+  - Otherwise blocks at `0%` CPU until the next watched message arrives on the Zalo WebSocket (`{"status":"message","message":{...},"cursor":N}`), or returns `{"status":"timeout","message":null,"cursor":N}` when `timeout` expires.
+  - Ideal for LAN/remote MCP servers and AI coding sessions (Antigravity, Claude Code) — requires zero inbound firewall ports on the client machine and zero wasted LLM polling turns.
 
 ## [2.2.1] — 2026-10-16
 
@@ -2441,19 +2431,19 @@ Expands the built-in MCP server from **14 to 21 tools**, adding local full-text 
 #### Highlights
 
 - **7 new MCP tools (21 total, all enabled by default):**
-    - **`zalo_search_messages`** — Full-text substring search (`LIKE`, case-insensitive) across the local SQLite cache (`zalo.db`) with optional filters (`threadId`, `senderId`, `since`, `until`, `limit`). Zero network calls; attaches cached `threadName` to each matching message.
-    - **`zalo_lookup_user`** — Look up or inspect Zalo users from one tool: own account profile (`self: true`, equivalent to `whoami`), phone number (`phone`, equivalent to `friend find`), username (`username`), or user ID (`userId`, equivalent to `friend info`).
-    - **`zalo_forward_message`** — Forward any cached message (`msgId`) to another DM or group (`threadId`, `threadType` inferred from cache when omitted) with full `msg forward` parity: badged text forwards (`buildForwardReference` + `sendForward`) and re-sending contact cards, stickers, links, videos, voices, and locally downloaded attachments.
-    - **`zalo_delete_message`** — Delete a message from own view (`everyone: false`, default) or for everyone in a group (`everyone: true`), automatically resolving `cliMsgId` and `uidFrom` from `zalo.db` when omitted.
-    - **`zalo_reminder`** — Unified reminder tool across DMs and groups (`action`: `"create" | "list" | "info" | "responses" | "edit" | "remove"`).
-    - **`zalo_note`** — Unified group board & message pin tool (`action`: `"create" | "edit" | "list" | "pin_message" | "unpin_message"`), including cached text message pin/unpin parity with `msg pin` / `msg unpin`.
-    - **`zalo_poll`** — Unified group poll workflow (`action`: `"create" | "info" | "vote" | "unvote" | "add_options" | "lock" | "share"`).
+  - **`zalo_search_messages`** — Full-text substring search (`LIKE`, case-insensitive) across the local SQLite cache (`zalo.db`) with optional filters (`threadId`, `senderId`, `since`, `until`, `limit`). Zero network calls; attaches cached `threadName` to each matching message.
+  - **`zalo_lookup_user`** — Look up or inspect Zalo users from one tool: own account profile (`self: true`, equivalent to `whoami`), phone number (`phone`, equivalent to `friend find`), username (`username`), or user ID (`userId`, equivalent to `friend info`).
+  - **`zalo_forward_message`** — Forward any cached message (`msgId`) to another DM or group (`threadId`, `threadType` inferred from cache when omitted) with full `msg forward` parity: badged text forwards (`buildForwardReference` + `sendForward`) and re-sending contact cards, stickers, links, videos, voices, and locally downloaded attachments.
+  - **`zalo_delete_message`** — Delete a message from own view (`everyone: false`, default) or for everyone in a group (`everyone: true`), automatically resolving `cliMsgId` and `uidFrom` from `zalo.db` when omitted.
+  - **`zalo_reminder`** — Unified reminder tool across DMs and groups (`action`: `"create" | "list" | "info" | "responses" | "edit" | "remove"`).
+  - **`zalo_note`** — Unified group board & message pin tool (`action`: `"create" | "edit" | "list" | "pin_message" | "unpin_message"`), including cached text message pin/unpin parity with `msg pin` / `msg unpin`.
+  - **`zalo_poll`** — Unified group poll workflow (`action`: `"create" | "info" | "vote" | "unvote" | "add_options" | "lock" | "share"`).
 - **Enhanced `zalo_send_message` with link previews & contact cards:**
-    - Pass `link: "https://..."` (with optional accompanying `text`) to send a rich link preview card (`api.sendLink`).
-    - Pass `cardUserId: "<uid>"` to send a Zalo contact card (`api.sendCard`).
+  - Pass `link: "https://..."` (with optional accompanying `text`) to send a rich link preview card (`api.sendLink`).
+  - Pass `cardUserId: "<uid>"` to send a Zalo contact card (`api.sendCard`).
 - **Database & test coverage:**
-    - Added `searchMessages({ query, threadId, senderId, since, until, limit })` to `src/core/db.js`.
-    - Expanded offline test suite to **2,005 tests** (including contract and handler tests for all 21 MCP tools in `tests/unit/mcp-tools.test.js` and static `zca-js` call-shape verification).
+  - Added `searchMessages({ query, threadId, senderId, since, until, limit })` to `src/core/db.js`.
+  - Expanded offline test suite to **2,005 tests** (including contract and handler tests for all 21 MCP tools in `tests/unit/mcp-tools.test.js` and static `zca-js` call-shape verification).
 
 #### Upgrade
 
@@ -2484,18 +2474,18 @@ Global `--account <id>` (`ZALO_ACCOUNT`) support across **all** personal-account
 #### Highlights
 
 - **Global `--account <id>` (`ZALO_ACCOUNT`) across all personal-account CLI commands.** Previously, `--account <id>` was only available on `listen` and `mcp start`, while one-shot CLI commands (`msg`, `conv`, `friend`, `group`, `sync`, `status`, `whoami`, `logout`, `profile`, `todo`, `reminder`, `poll`, `note`, `catalog`, `label`, `ar`, `zcloud`, `call`, …) always used the shared `activeAccount` in `accounts.json` — requiring `account switch <id>` and risking race conditions when multiple accounts were used concurrently. Now any personal-account CLI command accepts `--account <id>` (before or after the subcommand) or `ZALO_ACCOUNT=<id>`:
-    ```bash
-    # Pin one-shot CLI commands to specific accounts without touching accounts.json
-    zalo-agent --account 1000000000000000001 msg send <threadId> "Hello from account 1"
-    zalo-agent msg history <threadId> --account 1000000000000000002 --json
-    ZALO_ACCOUNT=1000000000000000001 zalo-agent conv recent --json
-    ```
+  ```bash
+  # Pin one-shot CLI commands to specific accounts without touching accounts.json
+  zalo-agent --account 1000000000000000001 msg send <threadId> "Hello from account 1"
+  zalo-agent msg history <threadId> --account 1000000000000000002 --json
+  ZALO_ACCOUNT=1000000000000000001 zalo-agent conv recent --json
+  ```
 - **Automatic per-account daemon channel routing (`daemon-channel.json`).** When `--account <id>` or `ZALO_ACCOUNT` is set, socket-bound operations (`msg send` media uploads, `msg history` fetches, `sync` stages) and `status` automatically inspect and route through `<DATA_DIR>/<accountId>/daemon-channel.json` and `<DATA_DIR>/<accountId>/zalo.db`, ensuring each account reuses its own running `listen` or `mcp start` WebSocket without opening a duplicate connection (code 3000).
 - **Fail-closed account validation.** Just like `listen` and `mcp start`, global `--account <id>` / `ZALO_ACCOUNT` requires an exact, full numeric registered account ID (no display names, partial IDs, or leading zeros) and fails immediately before authentication if the account is not registered or if the stored credential UID does not match.
 - **Concurrent multi-account live deployments (MCP & headless services).** Run multiple live accounts simultaneously on a single machine by launching one `mcp start` or `listen` process per `--account <id>`:
-    - **Stdio MCP:** Register multiple MCP server entries in your client config, each with `--account <ID>`.
-    - **HTTP MCP:** Run one HTTP MCP server per account on its own port (`zalo-agent mcp start --account <ID_1> --http 3847 ...`, `zalo-agent mcp start --account <ID_2> --http 3848 ...`).
-    - **Headless / CRM backend:** Spawn one `zalo-agent listen --account <ID> --json` worker per account (streaming NDJSON events from stdout or Forwarding via `--webhook <url>`) and execute outbound CLI actions with `zalo-agent --account <ID> ...`.
+  - **Stdio MCP:** Register multiple MCP server entries in your client config, each with `--account <ID>`.
+  - **HTTP MCP:** Run one HTTP MCP server per account on its own port (`zalo-agent mcp start --account <ID_1> --http 3847 ...`, `zalo-agent mcp start --account <ID_2> --http 3848 ...`).
+  - **Headless / CRM backend:** Spawn one `zalo-agent listen --account <ID> --json` worker per account (streaming NDJSON events from stdout or Forwarding via `--webhook <url>`) and execute outbound CLI actions with `zalo-agent --account <ID> ...`.
 - **Comprehensive documentation refresh.** Updated `README.md` (VN/EN), `INSTALLATION.md`, `skill/SKILL.md`, `skill/references/{command-reference,mcp-guide,login-flow,listen-mode-guide}.md`, `skill/evals/eval-scenarios.md`, and `docs/account-pinning.{md,vi.md}` to document global `--account <id>`, multi-account live topologies, and full `zalo-mcp` v2.0+ flag/command forwarding.
 
 #### Upgrade
@@ -2526,19 +2516,19 @@ Production-ready storage volume separation (`--config-dir`, `--credentials-dir`,
 #### Highlights
 
 - **Independent storage directories for production deployments.** Separate config, credentials, the SQLite database (`zalo.db` + daemon locks), downloaded media, and Official Account credentials onto distinct volumes, network shares, or encrypted mounts via global CLI flags or environment variables:
-    | Tier                                                                                                                                                                                                 | Default                    | CLI Flag                  | Environment Variable                 |
-    | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------- | :------------------------ | :----------------------------------- |
-    | Config & registry (`accounts.json`, `mcp-config.json`, `qr.png`)                                                                                                                                     | `~/.zalo-agent-cli`        | `--config-dir <dir>`      | `ZALO_CONFIG_DIR`                    |
-    | Personal credentials (`cred_<ownId>.json`, mode `0600`)                                                                                                                                              | `<CONFIG_DIR>/credentials` | `--credentials-dir <dir>` | `ZALO_CREDENTIALS_DIR`               |
-    | Per-account DB & locks (`<ownId>/zalo.db`, `daemon.lock`, `daemon-channel.json`)                                                                                                                     | `<CONFIG_DIR>/accounts`    | `--data-dir <dir>`        | `ZALO_DATA_DIR` _(or `ZALO_DB_DIR`)_ |
-    | Downloaded media (`<threadId>/`, `_conversations.json`)                                                                                                                                              | `<DATA_DIR>/<ownId>/media` | `--media-dir <dir>`       | `ZALO_MEDIA_DIR`                     |
-    | Official Account credentials (`oa-credentials.json`, mode `0600`)                                                                                                                                    | `~/.zalo-agent`            | `--oa-dir <dir>`          | `ZALO_OA_DIR`                        |
-    | Precedence is **CLI flag > environment variable > default**. Every command (`listen`, `msg history`, `mcp start`, `sync-mobile`, `sync-media`, `oa`, and MCP tools) honors these paths consistently. |
+  | Tier | Default | CLI Flag | Environment Variable |
+  | :--- | :--- | :--- | :--- |
+  | Config & registry (`accounts.json`, `mcp-config.json`, `qr.png`) | `~/.zalo-agent-cli` | `--config-dir <dir>` | `ZALO_CONFIG_DIR` |
+  | Personal credentials (`cred_<ownId>.json`, mode `0600`) | `<CONFIG_DIR>/credentials` | `--credentials-dir <dir>` | `ZALO_CREDENTIALS_DIR` |
+  | Per-account DB & locks (`<ownId>/zalo.db`, `daemon.lock`, `daemon-channel.json`) | `<CONFIG_DIR>/accounts` | `--data-dir <dir>` | `ZALO_DATA_DIR` *(or `ZALO_DB_DIR`)* |
+  | Downloaded media (`<threadId>/`, `_conversations.json`) | `<DATA_DIR>/<ownId>/media` | `--media-dir <dir>` | `ZALO_MEDIA_DIR` |
+  | Official Account credentials (`oa-credentials.json`, mode `0600`) | `~/.zalo-agent` | `--oa-dir <dir>` | `ZALO_OA_DIR` |
+  Precedence is **CLI flag > environment variable > default**. Every command (`listen`, `msg history`, `mcp start`, `sync-mobile`, `sync-media`, `oa`, and MCP tools) honors these paths consistently.
 - **Native `.env` file loading (zero external dependencies).** `zalo-agent` now loads `.env` files at startup using Node 22's built-in `util.parseEnv` before resolving storage paths, without overwriting existing shell environment variables:
-    1. `--env-file <path>` (or `ZALO_ENV_FILE`)
-    2. `./.env` in the current working directory
-    3. `<CONFIG_DIR>/.env` (default `~/.zalo-agent-cli/.env`)
-       Includes a tracked `.env.example` template shipped with the package.
+  1. `--env-file <path>` (or `ZALO_ENV_FILE`)
+  2. `./.env` in the current working directory
+  3. `<CONFIG_DIR>/.env` (default `~/.zalo-agent-cli/.env`)
+  Includes a tracked `.env.example` template shipped with the package.
 - **Recommended `.env` split with `zalo-mcp`.** When using the `zalo-mcp` wrapper alongside `zalo-agent-cli`, keep `zalo-mcp/.env` for **port configuration only** (`ZALO_MCP_HTTP_PORT`, `ZALO_OA_WEBHOOK_PORT`) and place all storage directory overrides (`ZALO_*_DIR`) and engine settings in `~/.zalo-agent-cli/.env` (`<CONFIG_DIR>/.env`) so both commands share a single source of truth from any working directory.
 - **Eliminated `npm warn deprecated node-domexception@1.0.0`.** Replaced `node-fetch@3.3.2` with Node 22's native global `fetch` inside the bundled `zca-js@2.1.0` patch (`patches/zca-js+2.1.0.patch`), removing `node-fetch`, `fetch-blob`, and `node-domexception@1.0.0` from the dependency tree.
 

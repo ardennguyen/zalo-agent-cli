@@ -649,6 +649,8 @@ function openAndUpgrade(dbPath, freeFirst) {
     // End-to-end encrypted messages stored without their text (./e2ee-notice.js), by id only: a count for the client
     // without a walk of every message. A row whose text a later sync brought is no longer counted (countUnreadable).
     db.exec("CREATE TABLE IF NOT EXISTS unreadable_messages (msgId TEXT PRIMARY KEY, at INTEGER)");
+    // The messages whose files the repair of zCloud files (./cloud-tail-repair.js) read and is done with; empty once all is.
+    db.exec("CREATE TABLE IF NOT EXISTS cloud_tails_settled (msgId TEXT PRIMARY KEY) WITHOUT ROWID");
     // When each user was last online, as the listener hears it (602 online_status) (./last-online.js). Read by
     // `friend last-online --cached` and zalo_friend `last_online` with `cached`, without a request.
     db.exec(
@@ -2009,6 +2011,31 @@ export function repairDevicePaths({ rows = 200 } = {}) {
         }
     }).immediate();
     return !devicePathsRepaired();
+}
+
+/**
+ * Which of these messages the repair of zCloud files is done with.
+ *
+ * @param {string[]} msgIds
+ * @returns {Set<string>}
+ */
+export function settledTails(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const read = db.prepare("SELECT 1 FROM cloud_tails_settled WHERE msgId = ?");
+    return new Set(msgIds.map(String).filter((id) => read.get(id)));
+}
+
+/** Remember messages the repair of zCloud files is done with. @param {string[]} msgIds */
+export function settleTails(msgIds) {
+    if (!db) throw new Error("Database not initialized");
+    const add = db.prepare("INSERT OR IGNORE INTO cloud_tails_settled (msgId) VALUES (?)");
+    for (const id of msgIds) add.run(String(id));
+}
+
+/** Forget them: the repair is over. */
+export function forgetSettledTails() {
+    if (!db) throw new Error("Database not initialized");
+    db.exec("DELETE FROM cloud_tails_settled");
 }
 
 /** Remember that a message was stored without its text. */

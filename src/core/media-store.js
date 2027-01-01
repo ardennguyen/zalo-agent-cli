@@ -15,6 +15,7 @@ import { performance } from "node:perf_hooks";
 import { MEDIA_DIR, getAccountDbPath, getAccountDir } from "./credentials.js";
 import { KeystoreError, SealError } from "./keystore/container.js";
 import {
+    isRepairCopy,
     isSealLeftover,
     leftoverTarget,
     mediaFileState,
@@ -22,6 +23,7 @@ import {
     recoverMediaFile,
     rewrapMediaFile,
     sealMediaFileInPlaceSteps,
+    sweepRepairCopy,
 } from "./keystore/media-seal.js";
 import { readKeyring, scopeOfDir } from "./keystore/keyring.js";
 import { dbFileState, openDatabase } from "./sqlite.js";
@@ -99,6 +101,10 @@ export function* walkMedia(root, onSkip = () => {}) {
             if (!e.isFile()) continue;
             if (dir === root && (e.name.startsWith(MEDIA_INDEX_FILE) || e.name.startsWith(DEAD_LINKS_FILE))) continue;
             if (e.name.endsWith(".tmp")) continue;
+            if (isRepairCopy(e.name)) {
+                sweepRepairCopy(full);
+                continue;
+            }
             if (isSealLeftover(e.name)) {
                 const target = leftoverTarget(e.name);
                 try {

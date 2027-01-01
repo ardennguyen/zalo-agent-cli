@@ -33,7 +33,7 @@ import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { getAccountDbPath, getAccountDir } from "./credentials.js";
 import * as cacheDb from "./db.js";
-import { readMediaHeader } from "./keystore/media-seal.js";
+import { isRepairCopy, readMediaHeader } from "./keystore/media-seal.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { checkMediaPurge } from "./media-purge-args.js";
 import { cloudProof } from "./cloud-proof.js";
@@ -88,7 +88,7 @@ export async function extraFiles(dir, ownId, pause = yieldLoop) {
     let sliceStart = performance.now();
     for (const name of names) {
         const n = extraNumber(name);
-        if (n === null) continue;
+        if (n === null || isRepairCopy(name)) continue;
         const file = join(dir, name);
         try {
             const { meta } = readMediaHeader(file);

@@ -1620,7 +1620,6 @@ export function registerMCPCommands(program) {
             // Files an engine up to 4.0 fetched from zCloud and scrambled at their end, once (src/core/cloud-tail-repair.js).
             const cloudTailRepair = startCloudTailRepair({
                 ownId: activeAcc.ownId,
-                mediaRoot: MEDIA_DIR || config.media?.downloadDir || null,
                 exclusive: storageJobs.exclusive,
                 log: (l) => console.error(`[mcp] ${l}`),
             });

@@ -53,6 +53,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CONFIG_DIR, getAccountDir, resolveMediaRoot } from "./credentials.js";
 import { readStorageFile } from "./keystore/config.js";
+import { isRepairCopy } from "./keystore/media-seal.js";
 import {
     MEDIA_RULE,
     accountOfFile,
@@ -106,7 +107,8 @@ function fileSize(file) {
 }
 
 /**
- * The bytes of every file under a folder (no links followed).
+ * The bytes of every file under a folder (no links followed). The copy of a file under repair is left out: it takes the
+ * file's place in a moment, and must not bring a purge about.
  *
  * @param {string} dir
  * @param {{skipDir?: (dir: string) => boolean, skipFilesOf?: (dir: string) => boolean,
@@ -127,7 +129,8 @@ export function folderSize(dir, walk = {}) {
     for (const e of entries) {
         const p = join(dir, e.name);
         if (e.isDirectory()) total += folderSize(p, walk);
-        else if (e.isFile() && !noFiles && (!counts || counts(accountOfFile(p)))) total += fileSize(p);
+        else if (e.isFile() && !noFiles && !isRepairCopy(e.name) && (!counts || counts(accountOfFile(p))))
+            total += fileSize(p);
     }
     return total;
 }
@@ -186,7 +189,7 @@ export async function folderSizeAsync(dir, { concurrency = 4, skipDir, skipFiles
                 if (e.isDirectory()) {
                     pending.push(p);
                     pump();
-                } else if (e.isFile() && !noFiles) {
+                } else if (e.isFile() && !noFiles && !isRepairCopy(e.name)) {
                     if (counts && !counts(await accountOfFileAsync(p))) continue;
                     try {
                         // Read the size first: `total += await …` would add to the total as it was before the wait,

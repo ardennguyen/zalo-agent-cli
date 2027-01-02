@@ -19,7 +19,7 @@ import { callReadAll } from "../zalo/reads.js";
 import { avatarOf, businessCategory } from "../core/people-details.js";
 import { planDisperse, runDisperse } from "../core/group-departure.js";
 import { groupFace, groupNames } from "../core/mutual-groups.js";
-import { COMMUNITY, pickPictureMembers } from "../core/group-picture.js";
+import { isCommunityOf, pickPictureMembers } from "../core/group-picture.js";
 import { fileInput, singleFileCheck, withSingleFile } from "./file-input.js";
 
 /** The session's own uid, or "". */
@@ -216,7 +216,7 @@ function invitedGroupMembers(group, ownId) {
     }));
 }
 
-/** What `details` adds to an invitation: the group's picture and size, whether it is a community (its type alone says), who invited, and when it runs out. */
+/** What `details` adds to an invitation: the group's picture and size, whether it is a community, who invited, and when it runs out. */
 function invitationDetails(inv, ownId) {
     const group = inv.groupInfo ?? {};
     const inviter = inv.inviterInfo ?? {};
@@ -227,7 +227,7 @@ function invitationDetails(inv, ownId) {
         avatar,
         ...(members.length > 0 && { avatarMembers: members }),
         totalMember: group.totalMember ?? null,
-        ...(Number(group.type) === COMMUNITY && { community: true }),
+        ...(isCommunityOf(group.type, group.totalMember) && { community: true }),
         inviterId: inviterId ? String(inviterId) : null,
         inviterAvatar: avatarOf(inviter),
         expiresAt: toIso(inv.expiredTs),

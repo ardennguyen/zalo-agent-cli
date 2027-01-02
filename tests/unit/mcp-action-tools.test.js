@@ -960,15 +960,22 @@ describe("zalo_group details", () => {
         });
     });
 
-    it("invite_boxes marks an invitation to a community, by the group's type alone", async () => {
-        const invitations = [2, 1, 0, undefined].map((type) => ({
-            groupInfo: { groupId: GROUP, name: "G", totalMember: 500, type },
+    it("invite_boxes marks an invitation to a community, by the rule of every other list", async () => {
+        const kinds = [
+            [2, 5],
+            [1, 500],
+            [0, 500],
+            [0, 100],
+            [undefined, 500],
+        ];
+        const invitations = kinds.map(([type, totalMember]) => ({
+            groupInfo: { groupId: GROUP, name: "G", totalMember, type },
         }));
-        const { api } = fakeApi({ getGroupInviteBoxList: { total: 4, invitations } });
+        const { api } = fakeApi({ getGroupInviteBoxList: { total: 5, invitations } });
         const { body } = await tools({ api }).call("zalo_group", { action: "invite_boxes", details: true });
         assert.deepEqual(
             body.invitations.map((i) => i.community),
-            [true, undefined, undefined, undefined],
+            [true, undefined, true, undefined, undefined],
         );
         const plain = await tools({ api }).call("zalo_group", { action: "invite_boxes" });
         assert.equal("community" in plain.body.invitations[0], false);

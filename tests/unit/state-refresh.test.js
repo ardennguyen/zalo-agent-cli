@@ -17,6 +17,8 @@ import {
     recordReadWatermark,
     upsertThread,
 } from "../../src/core/db.js";
+import { isCommunity, noteGroupMembers } from "../../src/core/group-picture.js";
+import { onFacesLearned } from "../../src/core/member-lookup.js";
 import { refreshAfterLoss, statusReceipts } from "../../src/core/state-refresh.js";
 
 const OWN = "1001";
@@ -104,6 +106,29 @@ describe("refreshAfterLoss", () => {
         assert.equal(getReadStates([PEER], OWN).get(PEER).unreadAfter, 0, "the chat is no longer unread");
         assert.equal(getMessageById("200").msgStatus, 5, "our 1-1 message shows as read");
         assert.ok(moved.some((m) => m.threadId === GROUP && m.userId === PEER && m.status === "seen"));
+    });
+
+    it("the groups known are read again, 100 at a time: one became a community meanwhile", async () => {
+        const info = (type) => ({ type, memVerList: [`${OWN}_0`, `${PEER}_0`], totalMember: 2 });
+        const ids = Array.from({ length: 101 }, (_, i) => String(8000 + i));
+        noteGroupMembers(Object.fromEntries(ids.map((id) => [id, info(1)])));
+        const sizes = [];
+        const getGroupInfo = async (asked) => {
+            sizes.push(asked.length);
+            return { gridInfoMap: Object.fromEntries(asked.map((id) => [id, info(id === "8100" ? 2 : 1)])) };
+        };
+        let told = 0;
+        const stop = onFacesLearned(() => told++);
+        const read = async () => ({});
+        const { groups } = await refreshAfterLoss({ api: { ...api, getGroupInfo }, ownId: OWN, read });
+        assert.deepEqual([groups, sizes, told], [101, [100, 1], 1]);
+        assert.deepEqual([isCommunity("8100"), isCommunity("8000")], [true, false]);
+        const refused = async () => {
+            throw new Error("busy");
+        };
+        const after = await refreshAfterLoss({ api: { ...api, getGroupInfo: refused }, ownId: OWN, read });
+        stop();
+        assert.deepEqual([after.groups, told], [0, 1], "a refusal is no change and throws nothing");
     });
 
     it("a refused read is said, and the other part still runs", async () => {

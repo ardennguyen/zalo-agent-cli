@@ -6,6 +6,7 @@
  *   group conversations a call, whose answer names them as a `clearUnreads` row does (./read-state.js).
  * - **How far the other side has read** the account's last message, where the cache does not show it read:
  *   `message-status` and, for a group, `group-message-status` with its members, one conversation a call as Zalo asks.
+ * - **The groups** this process knows, 100 a call: that one became a community or has new admins is told by an event only.
  *
  * Plain reads, a few, one after the other and only after a loss: nothing is marked read and the phone is not asked.
  * What comes back is stored forwards only, as a live one is.
@@ -14,6 +15,8 @@ import { untilFree } from "./busy-writes.js";
 import { getReadStates, getRecentThreads, newestMessagesOf, recordReadWatermark } from "./db.js";
 import { storeReceipts } from "./live-store.js";
 import { getGroupInfoWatched } from "./group-exit.js";
+import { groupsWithMembers } from "./group-picture.js";
+import { readGroupsAgain } from "./member-lookup.js";
 import { readInSlices } from "./read-slices.js";
 import { readMarksFrom } from "./read-state.js";
 import { callRead } from "../zalo/reads.js";
@@ -71,7 +74,7 @@ async function groupMembers(api, ownId, groupIds) {
 }
 
 /**
- * Ask again for the read state and the receipts a dropped part of a queue may have carried.
+ * Ask again for the read state, the receipts and the changes of groups a dropped part of a queue may have carried.
  *
  * @param {object} args
  * @param {object} args.api - logged-in session
@@ -79,8 +82,8 @@ async function groupMembers(api, ownId, groupIds) {
  * @param {(line: string) => void} [args.log]
  * @param {typeof callRead} [args.read] - test seam
  * @returns {Promise<{reads: Array<{kind: "read", threadId: string, isGroup: boolean, lastReadMsgId: string}>,
- *   moved: Array<{threadId: string, isGroup: boolean, userId: string, msgId: string, status: string}>}>} what changed;
- *   a read that fails is logged and ends its part
+ *   moved: Array<{threadId: string, isGroup: boolean, userId: string, msgId: string, status: string}>, groups: number}>}
+ *   what changed, and how many groups were read again; a read that fails is logged and ends its part
  */
 export async function refreshAfterLoss({ api, ownId, log = () => {}, read = callRead }) {
     const threads = getRecentThreads(1000).filter((t) => isId(t.threadId));
@@ -93,6 +96,8 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
     const of = (type) =>
         unread.filter((t) => (t.type === "group") === (type === "group")).map((t) => String(t.threadId));
     const [oneone, group] = [of("dm"), of("group")];
+    // Before the receipts below read some groups, which would then count as known.
+    const groupIds = groupsWithMembers().map(([id]) => id);
     const reads = [];
     try {
         for (let i = 0; i < Math.max(oneone.length, group.length); i += LAST_SEEN_BATCH) {
@@ -125,8 +130,8 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
             const ours = last && String(last.senderId) === String(ownId) && String(t.threadId) !== String(ownId);
             return ours && !(Number(last.msgStatus) >= SEEN);
         });
-        const groupIds = waiting.filter((t) => t.type === "group").map((t) => String(t.threadId));
-        const members = await groupMembers(api, ownId, groupIds);
+        const waitingGroups = waiting.filter((t) => t.type === "group").map((t) => String(t.threadId));
+        const members = await groupMembers(api, ownId, waitingGroups);
         for (const t of waiting) {
             const threadId = String(t.threadId);
             const isGroup = t.type === "group";
@@ -142,6 +147,10 @@ export async function refreshAfterLoss({ api, ownId, log = () => {}, read = call
     } catch (e) {
         log(`the receipts could not be asked again: ${e?.message || e}`);
     }
-    log(`state asked again after a loss: ${reads.length} conversation(s) read elsewhere, ${moved.length} receipt(s)`);
-    return { reads, moved };
+    const groups = await readGroupsAgain(api, groupIds, { ownId, log, between: untilFree });
+    log(
+        `state asked again after a loss: ${reads.length} conversation(s) read elsewhere, ${moved.length} receipt(s), ` +
+            `${groups} group(s) read`,
+    );
+    return { reads, moved, groups };
 }

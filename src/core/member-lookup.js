@@ -197,6 +197,32 @@ export async function readGroupAgain(api, groupId, { ownId, log = userInfoLog })
     }
 }
 
+/**
+ * Read these groups again beside the caller: what the last reads said may have changed with nobody telling it (a group
+ * that became a community, new admins). Never throws; whoever shows the rows is told once, as above.
+ *
+ * @param {object} api - current session
+ * @param {string[]} groupIds
+ * @param {{ownId: string|null, log?: (line: string) => void, between?: () => Promise<unknown>}} o - `between`: waited
+ *   for after each request
+ * @returns {Promise<number>} how many were asked for and answered
+ */
+export async function readGroupsAgain(api, groupIds, { ownId, log = userInfoLog, between = pause }) {
+    let read = 0;
+    try {
+        for (let i = 0; i < groupIds.length && !lookupsCoolingDown(); i += GROUPS_PER_REQUEST) {
+            const part = groupIds.slice(i, i + GROUPS_PER_REQUEST);
+            await getGroupInfoWatched(api, ownId, part);
+            read += part.length;
+            await between();
+        }
+    } catch (e) {
+        log(`groups: not all read again (${describeLookupError(e)})`);
+    }
+    if (read) for (const fn of learned) fn();
+    return read;
+}
+
 /** Forget what is waiting (tests). */
 export function resetGroupFaces() {
     clearTimeout(timer);

@@ -18,14 +18,21 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
   `typedByOwner` for it, also for a group it has just created.**
 - `group upgrade-community` asks for `--yes`, as the other steps that cannot be undone do.
 - The upgrade is checked first and asked for once. When Zalo's answer does not come, the reply says that the result is not
-  known (`RESULT_UNKNOWN`) instead of a plain failure: read the group before anything else.
+  known (`RESULT_UNKNOWN`) instead of a plain failure: read the group before anything else. While one upgrade of a group
+  runs, and for five minutes after one without an answer, another is refused (`UPGRADE_UNDER_WAY`) and nothing is sent. What
+  is looked at first may take 25 seconds together (`CHECK_TOO_SLOW`), so the request never goes out after a client that
+  waits a minute has given up.
+- **A group of type 0 with more than 100 members counts as a community**, as Zalo counts it: in `group info`, when leaving,
+  and in the upgrade, which answers `ALREADY_COMMUNITY` for it.
 - A community is always left quietly, as Zalo does: only its owner and admins are told.
 
 #### Added
 
 - **Whether Zalo would make a group a community now, and why not**: `group community-check` and `zalo_group`
   `community_check` (the owner, a bot in the group, the communities owned, Zalo's own count with its sentence, the
-  account's verification). It changes nothing.
+  account's verification). It changes nothing, and says what could not be checked (`notRead`) and whether an upgrade is
+  under way (`underWay`). It and `verify_status` tell about the owner's account: an agent that answers somebody else's
+  message is refused.
 - **Verifying the account for it**: `group verify-status` / `verify_status`, and `group verify-message --yes` /
   `verify_message`, which has Zalo send the owner the message to verify with. A refusal says when the next message is
   allowed (`retryAt`). Like the upgrade, the message is for the owner in person only.
@@ -37,7 +44,8 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 - **All members of a large group are listed.** Zalo's one answer may hold only some of them; the others are now read page
   by page. Where Zalo still lists fewer than the group has (a community can hide its members), the reply says
-  `complete: false`.
+  `complete: false`. Only user ids are listed. The names of a restore's tags are no longer looked up by reading all members
+  of a group of more than 300.
 - An invitation to a community, and a message forwarded from one, say so. A block of sharing that ended because the group
   became a community gives that reason.
 - After a gap in the connection the groups are read again, so one that became a community meanwhile is known as one.

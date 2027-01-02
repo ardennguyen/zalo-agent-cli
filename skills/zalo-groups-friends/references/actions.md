@@ -18,8 +18,8 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `block_member` (G) / `unblock_member` | `userIds`; a blocked member cannot rejoin |
 | `blocked` | `page?`, `limit?`, `details?` (`avatar`) |
 | `settings` (G when turning `joinAppr` off) | `settings`: `blockName`, `signAdminMsg`, `enableMsgHistory`, `joinAppr`, `lockCreatePost`, `lockCreatePoll`, `lockSendMsg`, `lockViewMember`, `setTopicOnly` |
-| `community_check` | whether Zalo would make the group a community now, and if not why (`reason`, `zaloMessage`); changes nothing |
-| `verify_status` | whether Zalo has verified the account (no groupId) |
+| `community_check` | whether Zalo would make the group a community now, and if not why (`reason`, `zaloMessage`); `underWay`: an upgrade runs, or had no answer yet; `notRead`: what could not be checked; changes nothing. For the owner only, never for another person who asks |
+| `verify_status` | whether Zalo has verified the account (no groupId); for the owner only, as `community_check` |
 | `upgrade_community` / `verify_message` | never yours: the owner does it themselves in Zalo or their chat client; you are refused (`ONLY_THE_OWNER`) |
 | `disperse` (G) | owner only: deletes the group for every member |
 | `pending` / `approve` / `reject_member` | join requests, admins only; `userIds` for approve and reject; `pending` `details?` (`avatar`, `addedBy`) |

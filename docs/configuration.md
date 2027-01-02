@@ -580,7 +580,9 @@ the first message stays what it was, with or without the flag on the repeat. In 
 `zalo_group` `upgrade_community` (a group becomes a community, which cannot be undone) and `verify_message` (Zalo sends the
 account's owner the message to verify the account with) ask for the same flag and the same credential. Without them they are
 refused (`ONLY_THE_OWNER`), with `confirm` or without and in every confirm mode: no agent and no app does either. The CLI has
-both, with `--yes`.
+both, with `--yes`. One upgrade of a group runs at a time: another is refused (`UPGRADE_UNDER_WAY`) while it does, and for
+five minutes after one whose answer never came. `community_check` and `verify_status` tell about the owner's account, so
+an agent that answers somebody else's message does not get them.
 
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a

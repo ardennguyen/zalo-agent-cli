@@ -9,15 +9,18 @@ import assert from "node:assert/strict";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { accountLimits } from "../../src/core/account-limits.js";
 import {
+    CHECK_LIMIT_MS,
     communityCheck,
     sendVerificationMessage,
     upgradeToCommunity,
+    upgradeUnderWay,
     verificationStatus,
 } from "../../src/core/community-upgrade.js";
 import { noteProfiles } from "../../src/core/contact-names.js";
 import { groupMemberUids } from "../../src/core/group-members.js";
+import { NAMED_GROUP_MAX, namedMembers } from "../../src/core/sync-v2/deferred-names.js";
 import { registerTools } from "../../src/mcp/mcp-tools.js";
-import { PERSONS_ONLY } from "../../src/mcp/actions-social.js";
+import { OWNERS_READS, PERSONS_ONLY } from "../../src/mcp/actions-social.js";
 import { READ_NAMES } from "../../src/zalo/reads.js";
 import { WRITES } from "../../src/zalo/writes.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
@@ -160,7 +163,23 @@ describe("the check before an upgrade", () => {
         const s = session({ getVerificationStatus: new Error("no answer") });
         const c = await communityCheck(s.api, s.where);
         assert.equal(c.allowed, true);
-        assert.deepEqual(c.notRead, [{ what: "verification", reason: "no answer" }]);
+        assert.deepEqual(
+            c.notRead.filter((r) => r.what !== "bots"),
+            [{ what: "verification", reason: "no answer" }],
+        );
+    });
+
+    it("members whose kind is not known, or who are not listed, are said as not looked at", async () => {
+        const own = newOwn();
+        noteProfiles(new Map([["66", { zaloName: "Ann", type: 0 }]]));
+        const bots = async (group) => {
+            const c = await communityCheck(session({ own, group }).api, { groupId: GROUP, ownId: own });
+            assert.equal(c.allowed, true);
+            return (c.notRead ?? []).map((r) => r.what);
+        };
+        assert.deepEqual(await bots({ memVerList: [`${own}_0`, "66_0"] }), []);
+        assert.deepEqual(await bots({ memVerList: [`${own}_0`, "65_0"] }), ["bots"]);
+        assert.deepEqual(await bots({ memVerList: [`${own}_0`, "66_0"], totalMember: 3 }), ["bots"]);
     });
 
     it("a verified account is not asked about again", async () => {
@@ -196,6 +215,81 @@ describe("the upgrade", () => {
         const s = session({ upgradeGroupToCommunity: new Error("socket hang up") });
         await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "RESULT_UNKNOWN", zaloMessage: null });
         assert.equal(s.times("upgradeGroupToCommunity"), 1);
+    });
+});
+
+describe("one upgrade of a group at a time", () => {
+    /** An answer that comes when it is let go. */
+    const held = () => {
+        let go;
+        const answer = new Promise((resolve) => {
+            go = resolve;
+        });
+        return { answer, go };
+    };
+
+    it("two calls at once: one request, the other is told", async () => {
+        const wait = held();
+        const s = session({ upgradeGroupToCommunity: () => wait.answer });
+        const first = upgradeToCommunity(s.api, s.where);
+        // While the first still looks at the group, and while its request runs.
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "UPGRADE_UNDER_WAY", retryAt: null });
+        while (!s.times("upgradeGroupToCommunity")) await new Promise((r) => setImmediate(r));
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "UPGRADE_UNDER_WAY" });
+        const c = await communityCheck(s.api, s.where);
+        assert.deepEqual([c.allowed, c.reason, c.underWay], [false, "UPGRADE_UNDER_WAY", "running"]);
+        wait.go("");
+        assert.deepEqual(await first, { groupId: GROUP });
+        assert.equal(s.times("upgradeGroupToCommunity"), 1);
+        assert.equal(upgradeUnderWay(s.where), null);
+    });
+
+    it("another group or account is not held by it", async () => {
+        const wait = held();
+        const s = session({ upgradeGroupToCommunity: () => wait.answer });
+        const first = upgradeToCommunity(s.api, s.where);
+        assert.equal(upgradeUnderWay({ ...s.where, groupId: "556" }), null);
+        const other = session();
+        await upgradeToCommunity(other.api, other.where);
+        wait.go("");
+        await first;
+    });
+
+    it("after an unknown end none is sent for some minutes, and the check says until when", async () => {
+        const s = session({ upgradeGroupToCommunity: new Error("socket hang up") });
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "RESULT_UNKNOWN" });
+        const c = await communityCheck(s.api, s.where);
+        assert.deepEqual([c.allowed, c.reason, c.underWay], [false, "UPGRADE_UNDER_WAY", "unknown"]);
+        assert.ok(c.retryAt > Date.now());
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "UPGRADE_UNDER_WAY", retryAt: c.retryAt });
+        assert.equal(s.times("upgradeGroupToCommunity"), 1);
+        assert.equal(upgradeUnderWay({ ...s.where, now: c.retryAt }), null);
+    });
+
+    it("a group that did become a community ends the wait", async () => {
+        const own = newOwn();
+        const s = session({ own, upgradeGroupToCommunity: new Error("socket hang up") });
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "RESULT_UNKNOWN" });
+        const after = session({ own, group: { type: 2 } });
+        assert.equal((await communityCheck(after.api, after.where)).reason, "ALREADY_COMMUNITY");
+        assert.equal(upgradeUnderWay(s.where), null);
+    });
+
+    it("a refusal leaves nothing behind", async () => {
+        const s = session({ upgradeGroupToCommunity: new ZaloApiError("Not now", 186) });
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "ZALO_REFUSED" });
+        assert.equal(upgradeUnderWay(s.where), null);
+    });
+
+    it("a check that takes too long sends nothing, also not later", async () => {
+        const wait = held();
+        const s = session({ getAllGroups: () => wait.answer });
+        await assert.rejects(upgradeToCommunity(s.api, { ...s.where, limitMs: 20 }), { code: "CHECK_TOO_SLOW" });
+        assert.equal(upgradeUnderWay(s.where), null);
+        wait.go({ gridVerMap: {} });
+        await new Promise((r) => setTimeout(r, 20));
+        sentNothing(s);
+        assert.ok(CHECK_LIMIT_MS + 10_000 < 60_000, "the request ends before a client that waits a minute gives up");
     });
 });
 
@@ -307,6 +401,57 @@ describe("only a person asks for either over MCP", () => {
         assert.deepEqual([said.reason, said.code, said.retryAt], ["MESSAGE_TOO_SOON", 827, 9000]);
     });
 
+    describe("what the reads say of the account", () => {
+        /** A daemon's view of who sent which message: "1" is the owner's, "2" another person's. */
+        const router = {
+            access: () => ({ ok: true }),
+            audienceOf: (_t, { forMsgId }) => ({ owner: forMsgId === "1", group: null }),
+            isOwnerConnection: () => true,
+        };
+        const ask = (action, forMsgId) => {
+            const s = session();
+            const map = new Map();
+            registerTools(
+                {
+                    registerTool: (name, _meta, handler) => map.set(name, handler),
+                    caller: { credential: AGENT },
+                },
+                s.api,
+                {
+                    router,
+                    read: () => ({ messages: [], cursor: 0 }),
+                    getStats: () => [],
+                    markRead: () => 0,
+                    readCursor: () => 0,
+                },
+                { isWatched: () => true },
+                { routing: ROUTING },
+                { ready: true, get: () => null, search: () => [] },
+                undefined,
+            );
+            const args = { action, groupId: GROUP, allowUnknown: true, ...(forMsgId && { forMsgId }) };
+            return map
+                .get("zalo_group")(args, {})
+                .then((r) => ({ r, s }));
+        };
+        for (const action of OWNERS_READS)
+            it(`${action}: for the owner and his agents' own work, not for another person who asks`, async () => {
+                for (const forMsgId of ["1", null]) {
+                    const { r } = await ask(action, forMsgId);
+                    assert.notEqual(r.isError, true, r.content[0].text);
+                }
+                const { r, s } = await ask(action, "2");
+                assert.match(r.content[0].text, /ONLY_THE_OWNER/);
+                assert.deepEqual(s.calls, []);
+            });
+        for (const action of PERSONS_ONLY)
+            it(`${action}: a message it answers refuses it, the owner's too`, async () => {
+                const { r, s } = await ask(action, "1");
+                assert.match(r.content[0].text, /ONLY_THE_OWNER/);
+                assert.deepEqual(s.calls, []);
+            });
+    });
+
     it("the raw calls do not reach either", () => {
         const paths = Object.values(WRITES).map((w) => w.path);
         for (const path of ["/api/group/upgrade/community", "/api/social/ekyc/push-oa"])
@@ -375,7 +520,41 @@ describe("a large group's members", () => {
         assert.deepEqual(pages, [1, 2, 3]);
     });
 
-    it("hidden members, a page that fails and a walk without an end: what was read, said as not complete", async () => {
+    it("a walk where every page names new people ends at the size Zalo gave", async () => {
+        // The pages never reach the members counted: nobody of the list is in them, and Zalo always says there is more.
+        let fresh = 10_000;
+        const s = large(["1"], 1000, (_id, _page, count) => ({
+            currentMems: ids((fresh += count), count - 1).map((id) => ({ id })),
+            hasMoreMember: 1,
+        }));
+        const g = await groupMemberUids(s.api, GROUP);
+        assert.equal(s.times("getGroupMemberPage"), 11);
+        assert.equal(g.uids.length, 1 + 10 * 99 + 99);
+        const slow = large(["1"], 5000, (_id, page) => ({
+            currentMems: [{ id: String(20_000 + page) }],
+            hasMoreMember: 1,
+        }));
+        assert.equal((await groupMemberUids(slow.api, GROUP)).complete, false);
+        assert.equal(slow.times("getGroupMemberPage"), 51);
+    });
+
+    it("ids are digits only, without a version", async () => {
+        const s = large(["1"], 4, () => ({
+            admins: [{ id: "2_0" }],
+            currentMems: [{ id: "3" }, { id: "x" }, {}],
+            memberIds: ["4_12", "2"],
+            hasMoreMember: 0,
+        }));
+        assert.deepEqual((await groupMemberUids(s.api, GROUP)).uids, ["1", "2", "3", "4"]);
+    });
+
+    it("work nobody waits for leaves a very large group alone after one request", async () => {
+        const s = large(["1"], NAMED_GROUP_MAX + 1, () => assert.fail("no page"));
+        await assert.rejects(namedMembers(s.api, GROUP), /members are not read/);
+        assert.deepEqual(s.calls, ["getGroupInfo"]);
+    });
+
+    it("hidden members, a page that fails: what was read, said as not complete", async () => {
         const head = { admins: [{ id: "1" }], currentMems: [], hasMoreMember: 1 };
         const hidden = large(["1"], 500, () => head);
         const g = await groupMemberUids(hidden.api, GROUP);

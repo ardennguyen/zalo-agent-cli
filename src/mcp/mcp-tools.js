@@ -290,6 +290,7 @@ import {
     FRIEND_EXTRA_ACTIONS,
     FRIEND_EXTRA_INPUTS,
     GROUP_EXTRA_ACTIONS,
+    OWNERS_READS,
     PERSONS_ONLY,
     GROUP_EXTRA_INPUTS,
 } from "./actions-social.js";
@@ -696,6 +697,10 @@ const ONLY_A_PERSON =
     "ONLY_THE_OWNER: making a community of a group cannot be undone, and the verification message goes to the account's " +
     "owner, so no agent or app does either, with `confirm` or without. Tell the owner: they do it themselves in the chat " +
     "client they use with this server, or in Zalo. Nothing was sent.";
+
+const ONLY_FOR_THE_OWNER =
+    "ONLY_THE_OWNER: whether this account is verified, and how many communities it owns, is told to its owner only, not " +
+    "to the sender of the message you are answering. Nothing was read.";
 
 /** What a send is, for telling a repeat from another message under the same id (src/core/send-once.js). */
 const contentOfSend = (args) =>
@@ -1410,6 +1415,13 @@ export function registerTools(
         }
         return refusal;
     }
+    /** zalo_group's actions that depend on whose message a call answers, looked at before `forMsgId` is taken off. */
+    function messageRefusal(name, args, named) {
+        if (name !== "zalo_group" || !(named.forMsgId || named.callId)) return null;
+        if (PERSONS_ONLY.includes(args?.action)) return ONLY_A_PERSON;
+        if (!OWNERS_READS.includes(args?.action)) return null;
+        return router?.audienceOf?.(null, named)?.owner === true ? null : ONLY_FOR_THE_OWNER;
+    }
     /** {@link toolRefusal}'s decision; each access decision it took is added to `seen`. */
     function ruleRefusal(name, args, who, seen) {
         const named = { forMsgId: args?.forMsgId ?? null, callId: args?.callId ?? null };
@@ -1630,7 +1642,7 @@ export function registerTools(
                         const named = { forMsgId: args[0]?.forMsgId ?? null, callId: args[0]?.callId ?? null };
                         // The Behaviour rules (src/core/access.js): every conversation the call names, or the
                         // account when it names none, checked with the router's one access decision first.
-                        const refusal = toolRefusal(name, args[0] ?? {}, who);
+                        const refusal = toolRefusal(name, args[0] ?? {}, who) ?? messageRefusal(name, args[0], named);
                         if (refusal) {
                             router?.noteRefused?.(who, null, refusal.split(":")[0]);
                             return err(refusal);
@@ -5709,7 +5721,7 @@ export function registerTools(
         {
             title: "Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info, community_check, verify_status. Only the owner in person: upgrade_community, verify_message. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info, community_check, verify_status (these two never for a sender who is not the owner). Only the owner in person: upgrade_community, verify_message. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z

@@ -27,10 +27,14 @@ export const MEMBER_BATCH = 50;
 /** People in one page of a group's members, as Zalo asks for them. */
 export const MEMBER_PAGE = 100;
 
+/** The user ids in a list of Zalo's: digits, without the `_<version>` some carry; anything else is left out. */
+const uidsIn = (list) => list.map((x) => String(x ?? "").replace(/_\d+$/, "")).filter((x) => /^\d+$/.test(x));
+
 /**
  * The members of a group whose one answer did not list them all, page by page, one request at a time. It ends where Zalo
  * says there are no more, when all are there, and at a page that names nobody new (the members are hidden from this
- * account). A page that fails ends it too, with the people read until then: never an error of its own.
+ * account). A page that fails ends it too, with the people read until then: never an error of its own. Whatever Zalo
+ * says, it asks for no more pages than the group's size needs and one.
  *
  * @param {object} api - logged-in session
  * @param {string} groupId
@@ -40,7 +44,7 @@ export const MEMBER_PAGE = 100;
  */
 async function pagedUids(api, groupId, listed, total) {
     const uids = new Set(listed);
-    const idsOf = (list) => (Array.isArray(list) ? list : []).map((m) => String(m?.id ?? m ?? "")).filter(Boolean);
+    const idsOf = (list) => uidsIn((Array.isArray(list) ? list : []).map((m) => m?.id ?? m));
     // Pages may hold people already listed, so a page without news ends the walk only after those.
     const expected = Math.ceil(total / MEMBER_PAGE) + 1;
     const seen = new Set();
@@ -76,12 +80,13 @@ async function pagedUids(api, groupId, listed, total) {
  *
  * @param {object} api - logged-in session
  * @param {string} groupId
+ * @param {{most?: number}} [opts] - `most`: a larger group is not read page by page (work nobody waits for)
  * @returns {Promise<{found: boolean, name: string|null, uids: string[], totalMember: number, complete: boolean,
  *   creatorId: string|null, adminIds: string[]}>} `found` is false when Zalo's answer does not include the group at all;
  *   `totalMember` is Zalo's own count; `complete` is false when `uids` still holds fewer, as in a community that hides
  *   its members from this account
  */
-export async function groupMemberUids(api, groupId) {
+export async function groupMemberUids(api, groupId, { most = Infinity } = {}) {
     let ownId = null;
     try {
         ownId = api.getOwnId?.() ?? null;
@@ -91,9 +96,10 @@ export async function groupMemberUids(api, groupId) {
     const result = await getGroupInfoWatched(api, ownId === null ? null : String(ownId), [String(groupId)]);
     const groupData = result?.gridInfoMap?.[groupId];
     const memVerList = groupData?.memVerList || [];
-    const listed = memVerList.map((mv) => mv.split("_")[0]).filter(Boolean);
+    const listed = uidsIn(memVerList);
     const totalMember = groupData?.totalMember ?? listed.length;
-    const uids = groupData && listed.length < totalMember ? await pagedUids(api, groupId, listed, totalMember) : listed;
+    const pages = groupData && listed.length < totalMember && totalMember <= most;
+    const uids = pages ? await pagedUids(api, groupId, listed, totalMember) : listed;
     if (uids !== listed && ownId !== null)
         recordGroupInfoMembers(String(ownId), { gridInfoMap: { [groupId]: { memVerList: uids } } });
     return {

@@ -6,7 +6,8 @@
  *
  * - {@link communityCheck} asks everything Zalo looks at before an upgrade and changes nothing.
  * - {@link upgradeToCommunity} checks again and then asks for the upgrade, once. An answer that never came is said as
- *   such (`RESULT_UNKNOWN`): only reading the group again tells.
+ *   such (`RESULT_UNKNOWN`): only reading the group again tells. While one runs, and for some minutes after an unknown
+ *   end, another for the same group is refused (`UPGRADE_UNDER_WAY`) with nothing sent, and the check says so too.
  * - {@link verificationStatus} reads whether the account is verified; once it is, it is not asked again.
  * - {@link sendVerificationMessage} has Zalo send its owner the message to verify with. Zalo takes one each few minutes
  *   and a few in a longer time, and says when the next is allowed.
@@ -41,6 +42,16 @@ const BOT_IN_GROUP = 33333;
 /** Groups in one request for their owners. */
 const GROUPS_PER_READ = 100;
 
+/**
+ * How long everything looked at before an upgrade may take together. A client that waits a minute for its answer
+ * still waits when the one request goes out (which ends within the session's own 10 s): never one it gave up on.
+ */
+export const CHECK_LIMIT_MS = 25_000;
+/** How long one part of the check may take that Zalo settles itself when it is not read. */
+const PART_LIMIT_MS = 7000;
+/** How long after an upgrade without an answer no other is sent for the group. */
+export const UNKNOWN_KEPT_MS = 5 * 60_000;
+
 /** Why nothing was asked of Zalo, or what became of it: `code` of a {@link CommunityError}. */
 export const COMMUNITY_CODES = Object.freeze({
     NOT_READ: "GROUP_NOT_READ",
@@ -55,6 +66,8 @@ export const COMMUNITY_CODES = Object.freeze({
     TOO_SOON: "MESSAGE_TOO_SOON",
     TOO_MANY: "MESSAGE_TOO_MANY",
     NOT_SENT: "MESSAGE_NOT_SENT",
+    UNDER_WAY: "UPGRADE_UNDER_WAY",
+    TOO_SLOW: "CHECK_TOO_SLOW",
 });
 const C = COMMUNITY_CODES;
 
@@ -67,6 +80,10 @@ const WORDS = {
     [C.OWNED]: "This account owns as many communities as Zalo allows. Nothing was sent.",
     [C.PLAN]: "Zalo does not let this account own a community. Nothing was sent.",
     [C.NOT_VERIFIED]: "Zalo asks that the account is verified first. Nothing was sent.",
+    [C.UNDER_WAY]:
+        "An upgrade of this group was asked for already, and its result is not known yet. Nothing more was sent: read " +
+        "the group again in a few minutes.",
+    [C.TOO_SLOW]: "Zalo did not answer everything looked at before an upgrade in time. Nothing was sent.",
 };
 
 /** An upgrade or a verification message that did not happen, or of which the result is not known. */
@@ -91,6 +108,39 @@ const numberOf = (v) => (v === null || v === undefined || v === "" || !Number.is
 /** Zalo's own sentence for a person in an answer or an error's data, or null. */
 const sentenceIn = (data) => textOf(data?.error_message_localize);
 
+/** The upgrades that run, and those whose result is not known: `own:group` -> until when (null: it runs). */
+const asked = new Map();
+const keyOf = (ownId, groupId) => `${ownId ?? ""}:${groupId}`;
+
+/**
+ * Whether an upgrade of this group runs in this process, or ended without an answer a short time ago.
+ *
+ * @param {{groupId: string, ownId: string, now?: number}} where
+ * @returns {{underWay: "running"|"unknown", retryAt?: number}|null} `retryAt`: from when another may be asked for
+ */
+export function upgradeUnderWay({ groupId, ownId, now = Date.now() }) {
+    const key = keyOf(ownId, groupId);
+    if (!asked.has(key)) return null;
+    const until = asked.get(key);
+    if (until === null) return { underWay: "running" };
+    if (until > now) return { underWay: "unknown", retryAt: until };
+    asked.delete(key);
+    return null;
+}
+
+/** What `work` brings, or `late()` thrown after `ms`; what comes later is dropped. */
+async function within(ms, work, late) {
+    let timer;
+    const over = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(late()), ms);
+    });
+    try {
+        return await Promise.race([work, over]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 /** Accounts that were answered as verified, by uid: that does not end. */
 const verified = new Set();
 
@@ -109,7 +159,7 @@ export async function verificationStatus(api, ownId) {
 }
 
 /** How many communities the account owns: groups already read by this process, and the others read now. */
-async function communitiesOwned(api, ownId) {
+async function communitiesOwned(api, ownId, state) {
     const all = Object.keys((await api.getAllGroups())?.gridVerMap ?? {});
     let owned = 0;
     const unread = [];
@@ -118,7 +168,7 @@ async function communitiesOwned(api, ownId) {
         if (held === null) unread.push(id);
         else if (held) owned++;
     }
-    for (let i = 0; i < unread.length; i += GROUPS_PER_READ) {
+    for (let i = 0; i < unread.length && !state.late; i += GROUPS_PER_READ) {
         const reply = await getGroupInfoWatched(api, ownId, unread.slice(i, i + GROUPS_PER_READ));
         for (const g of Object.values(reply?.gridInfoMap ?? {}))
             if (String(g?.creatorId) === ownId && isCommunityOf(g?.type, g?.totalMember)) owned++;
@@ -128,8 +178,12 @@ async function communitiesOwned(api, ownId) {
 
 /** A part of the check that may fail without ending it: Zalo decides what could not be read. */
 async function part(missing, name, read) {
+    const state = { late: false };
     try {
-        return await read();
+        return await within(PART_LIMIT_MS, read(state), () => {
+            state.late = true;
+            return new Error("Zalo did not answer in time");
+        });
     } catch (e) {
         missing.push({ what: name, reason: String(e?.message ?? e).slice(0, 160) });
         return null;
@@ -147,11 +201,28 @@ async function part(missing, name, read) {
  * @returns {Promise<{groupId: string, name: string|null, members: number|null, allowed: boolean, reason?: string,
  *   zaloMessage?: string, bots?: string[], owned?: number, ownedMax?: number, maxMembers: number|null,
  *   fromMembers: number, anySize: boolean|null, verification?: object,
- *   notRead?: Array<{what: string, reason: string}>}>} `reason`: one of {@link COMMUNITY_CODES}; `notRead`: what Zalo
- *   did not answer, which its own check then settles
- * @throws {CommunityError} `NOT_READ` when the group is not in Zalo's answer
+ *   notRead?: Array<{what: string, reason: string}>, underWay?: "running"|"unknown", retryAt?: number}>} `reason`:
+ *   one of {@link COMMUNITY_CODES}; `notRead`: what Zalo did not answer, which its own check then settles; `underWay`:
+ *   an upgrade of this group runs, or ended without an answer (until `retryAt`)
+ * @throws {CommunityError} `NOT_READ` when the group is not in Zalo's answer, `TOO_SLOW` past `limitMs`
  */
-export async function communityCheck(api, { groupId, ownId }) {
+export async function communityCheck(api, { groupId, ownId, limitMs = CHECK_LIMIT_MS }) {
+    const check = await inTime(api, { groupId, ownId, limitMs });
+    const held = upgradeUnderWay({ groupId, ownId });
+    if (!held) return check;
+    if (check.reason === C.ALREADY) {
+        // That upgrade did come through: nothing is unknown any more.
+        if (held.underWay === "unknown") asked.delete(keyOf(ownId, groupId));
+        return check;
+    }
+    return { ...check, allowed: false, reason: C.UNDER_WAY, ...held };
+}
+
+const inTime = (api, { groupId, ownId, limitMs }) =>
+    within(limitMs, lookAt(api, { groupId, ownId }), () => new CommunityError(C.TOO_SLOW));
+
+/** {@link communityCheck} without a time limit, and without what this process asked for before. */
+async function lookAt(api, { groupId, ownId }) {
     const own = String(ownId ?? "");
     const reply = await getGroupInfoWatched(api, own || null, [String(groupId)]);
     const g = reply?.gridInfoMap?.[groupId];
@@ -175,12 +246,19 @@ export async function communityCheck(api, { groupId, ownId }) {
     if (bots.length) return no(C.BOT, { bots });
 
     const notRead = [];
+    const unknown = uids.filter((id) => id !== own && !accountKind(id, { api }).kind).length;
+    const unlisted = Math.max(0, (out.members ?? 0) - uids.length);
+    if (unknown + unlisted)
+        notRead.push({
+            what: "bots",
+            reason: `whether ${unknown + unlisted} of the members are bots is not known here`,
+        });
     const account = await part(notRead, "account", () => api.fetchAccountInfo());
     const profile = account?.profile ?? account;
     const limits = accountLimits(settings, { pkgId: packageIdOf(profile) });
     out.anySize = limits.community.anySize.value;
     const max = limits.communitiesOwned.value;
-    const owned = await part(notRead, "communities", () => communitiesOwned(api, own));
+    const owned = await part(notRead, "communities", (state) => communitiesOwned(api, own, state));
     if (owned !== null) out.owned = owned;
     if (max !== null) out.ownedMax = max;
     // Zalo's own count is asked for where the account's numbers do not already say yes, and for a business account.
@@ -207,11 +285,31 @@ export async function communityCheck(api, { groupId, ownId }) {
  * @param {object} api - logged-in session
  * @param {{groupId: string, ownId: string}} where
  * @returns {Promise<{groupId: string}>}
- * @throws {CommunityError} before anything was sent, for Zalo's refusal (with its own sentence), or `RESULT_UNKNOWN`
- *   when the answer did not come: the group has to be read again, and nothing may be sent a second time before that
+ * @throws {CommunityError} before anything was sent (`UPGRADE_UNDER_WAY`: another call for this group runs, or had no
+ *   answer a short time ago), for Zalo's refusal (with its own sentence), or `RESULT_UNKNOWN` when the answer did not
+ *   come: the group has to be read again, and nothing may be sent a second time before that
  */
-export async function upgradeToCommunity(api, { groupId, ownId }) {
-    const check = await communityCheck(api, { groupId, ownId });
+export async function upgradeToCommunity(api, { groupId, ownId, limitMs = CHECK_LIMIT_MS }) {
+    const held = upgradeUnderWay({ groupId, ownId });
+    if (held) throw new CommunityError(C.UNDER_WAY, undefined, { retryAt: held.retryAt ?? null });
+    const key = keyOf(ownId, groupId);
+    // Before anything is awaited, so that of two calls at once only one goes on.
+    asked.set(key, null);
+    let until = null;
+    try {
+        return await askForUpgrade(api, { groupId, ownId, limitMs });
+    } catch (e) {
+        if (e.code === C.UNKNOWN) until = Date.now() + UNKNOWN_KEPT_MS;
+        throw e;
+    } finally {
+        if (until) asked.set(key, until);
+        else asked.delete(key);
+    }
+}
+
+/** The check and the one request of {@link upgradeToCommunity}. */
+async function askForUpgrade(api, { groupId, ownId, limitMs }) {
+    const check = await inTime(api, { groupId, ownId, limitMs });
     if (!check.allowed) throw new CommunityError(check.reason, undefined, { zaloMessage: check.zaloMessage });
     try {
         await api.upgradeGroupToCommunity(groupId);

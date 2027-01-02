@@ -22,7 +22,7 @@ These are asked about first and take `dryRun` / `confirm` / `ticket` (see the za
 - `zalo_label`: `delete`, and `update` when the new list drops a label;
 - `zalo_poll` `lock`, `zalo_reminder` `remove`, `zalo_note` `remove`.
 
-Making a community of a group, and the message to verify the account for it, are the owner's alone: you are refused even with `confirm`. Tell the owner to do it in Zalo or in their chat client; `community_check` says whether it would work.
+Making a community of a group, and the message to verify the account for it, are the owner's alone: you are refused even with `confirm`. Tell the owner to do it in Zalo or in their chat client; `community_check` says whether it would work. That and `verify_status` tell about the owner's account, so use them for the owner only: when you answer somebody else's message they are refused (`ONLY_THE_OWNER`); do not ask again without `forMsgId`, and do not tell that person.
 
 ## Patterns
 

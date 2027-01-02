@@ -309,9 +309,16 @@ export async function findOpaqueIds(
 /** Whether somebody joined after a message was sent, as far as both times are known. */
 const isLater = (joined, sentAt) => Boolean(joined && sentAt && joined > sentAt);
 
+/**
+ * The largest group whose members are all read and named for the tags of a restore. This runs by itself: a community of
+ * a thousand would be some thirty requests in a row, for the few tags its names could settle.
+ */
+export const NAMED_GROUP_MAX = 300;
+
 /** A group's members with their Zalo names; throws unless every one is known, for a name must be the only one. */
-async function namedMembers(api, groupId) {
-    const { uids, totalMember } = await groupMemberUids(api, groupId);
+export async function namedMembers(api, groupId) {
+    const { uids, totalMember } = await groupMemberUids(api, groupId, { most: NAMED_GROUP_MAX });
+    if (totalMember > NAMED_GROUP_MAX) throw new Error(`more than ${NAMED_GROUP_MAX} members are not read for this`);
     if (!uids.length || uids.length < totalMember) throw new Error("not all members are listed");
     const { zaloNames } = await fetchMemberNames(api, uids, { batchSize: MEMBER_BATCH });
     if (zaloNames.size < uids.length) throw new Error("not all members have a known name");

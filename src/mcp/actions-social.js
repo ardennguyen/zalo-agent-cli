@@ -68,6 +68,12 @@ function communityFailure(e) {
  */
 export const PERSONS_ONLY = Object.freeze(["upgrade_community", "verify_message"]);
 
+/**
+ * zalo_group's reads that say something of the account itself (whether Zalo verified it, how many communities it owns):
+ * for its owner, and for an agent at the owner's work, never for another person who asks.
+ */
+export const OWNERS_READS = Object.freeze(["community_check", "verify_status"]);
+
 // --- zalo_friend ---
 
 /** zalo_friend's further actions. */
@@ -336,6 +342,7 @@ export const GROUP_EXTRA_ACTIONS = {
     community_check: {
         needs: ["groupId"],
         run: (a, { api }) => communityCheck(api, { groupId: a.groupId, ownId: ownOf(api) }),
+        failFields: communityFailure,
     },
     verify_status: {
         run: (_a, { api }) => verificationStatus(api, ownOf(api)),

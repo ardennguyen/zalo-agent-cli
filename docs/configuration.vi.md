@@ -582,7 +582,9 @@ hay không. Trong cuộc trò chuyện của Zalo Bot, cờ này không thay đ�
 tài khoản tin nhắn để định danh tài khoản) cần cùng cờ và cùng loại thông tin xác thực đó. Thiếu thì bị từ chối
 (`ONLY_THE_OWNER`), dù có `confirm` hay không và ở mọi chế độ xác nhận: không agent hay ứng dụng nào làm được hai việc này.
 CLI có cả hai, kèm `--yes`. Mỗi nhóm chỉ chạy một lần nâng cấp: trong lúc đó, và trong năm phút sau một lần không nhận
-được trả lời, lần khác bị từ chối (`UPGRADE_UNDER_WAY`). `community_check` và `verify_status` cho biết về tài khoản của
+được trả lời, lần khác bị từ chối (`UPGRADE_UNDER_WAY`); trong hai phút sau khi nâng cấp
+xong, câu trả lời là `ALREADY_COMMUNITY`. Mỗi tiến trình chỉ biết các lần nâng cấp của chính nó: lệnh CLI chạy bên cạnh
+máy chủ không thấy lần của máy chủ và ngược lại, nên đừng yêu cầu ở cả hai nơi. `community_check` và `verify_status` cho biết về tài khoản của
 chủ, nên agent đang trả lời tin của người khác thì không nhận được.
 
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ

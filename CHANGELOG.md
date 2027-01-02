@@ -19,7 +19,9 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 - `group upgrade-community` asks for `--yes`, as the other steps that cannot be undone do.
 - The upgrade is checked first and asked for once. When Zalo's answer does not come, the reply says that the result is not
   known (`RESULT_UNKNOWN`) instead of a plain failure: read the group before anything else. While one upgrade of a group
-  runs, and for five minutes after one without an answer, another is refused (`UPGRADE_UNDER_WAY`) and nothing is sent. What
+  runs, and for five minutes after one without an answer, another is refused (`UPGRADE_UNDER_WAY`) and nothing is sent;
+  for two minutes after a success the answer is `ALREADY_COMMUNITY`. Each process knows only its own: the CLI does not see
+  a running server's upgrade. What
   is looked at first may take 25 seconds together (`CHECK_TOO_SLOW`), so the request never goes out after a client that
   waits a minute has given up.
 - **A group of type 0 with more than 100 members counts as a community**, as Zalo counts it: in `group info`, when leaving,

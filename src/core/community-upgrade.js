@@ -7,7 +7,9 @@
  * - {@link communityCheck} asks everything Zalo looks at before an upgrade and changes nothing.
  * - {@link upgradeToCommunity} checks again and then asks for the upgrade, once. An answer that never came is said as
  *   such (`RESULT_UNKNOWN`): only reading the group again tells. While one runs, and for some minutes after an unknown
- *   end, another for the same group is refused (`UPGRADE_UNDER_WAY`) with nothing sent, and the check says so too.
+ *   end, another for the same group is refused (`UPGRADE_UNDER_WAY`) with nothing sent, and the check says so too. A
+ *   short time after a success the group counts as a community, though Zalo may still list it as a group. This is known
+ *   in one process only: a command of the CLI that runs beside a server does not see the server's upgrade.
  * - {@link verificationStatus} reads whether the account is verified; once it is, it is not asked again.
  * - {@link sendVerificationMessage} has Zalo send its owner the message to verify with. Zalo takes one each few minutes
  *   and a few in a longer time, and says when the next is allowed.
@@ -51,6 +53,8 @@ export const CHECK_LIMIT_MS = 25_000;
 const PART_LIMIT_MS = 7000;
 /** How long after an upgrade without an answer no other is sent for the group. */
 export const UNKNOWN_KEPT_MS = 5 * 60_000;
+/** How long after a success the group counts as a community, whatever Zalo's list of groups still says. */
+export const DONE_KEPT_MS = 2 * 60_000;
 
 /** Why nothing was asked of Zalo, or what became of it: `code` of a {@link CommunityError}. */
 export const COMMUNITY_CODES = Object.freeze({
@@ -108,22 +112,23 @@ const numberOf = (v) => (v === null || v === undefined || v === "" || !Number.is
 /** Zalo's own sentence for a person in an answer or an error's data, or null. */
 const sentenceIn = (data) => textOf(data?.error_message_localize);
 
-/** The upgrades that run, and those whose result is not known: `own:group` -> until when (null: it runs). */
+/** The upgrades that run, had no answer or went through a short time ago, by `own:group`; `until`: how long that holds. */
 const asked = new Map();
 const keyOf = (ownId, groupId) => `${ownId ?? ""}:${groupId}`;
 
 /**
- * Whether an upgrade of this group runs in this process, or ended without an answer a short time ago.
+ * Whether an upgrade of this group runs in this process, or ended without an answer or with a success a short time ago.
  *
  * @param {{groupId: string, ownId: string, now?: number}} where
- * @returns {{underWay: "running"|"unknown", retryAt?: number}|null} `retryAt`: from when another may be asked for
+ * @returns {{underWay: "running"|"unknown", retryAt?: number}|{done: true}|null} `retryAt`: from when another may be
+ *   asked for
  */
 export function upgradeUnderWay({ groupId, ownId, now = Date.now() }) {
     const key = keyOf(ownId, groupId);
-    if (!asked.has(key)) return null;
-    const until = asked.get(key);
-    if (until === null) return { underWay: "running" };
-    if (until > now) return { underWay: "unknown", retryAt: until };
+    const held = asked.get(key);
+    if (!held) return null;
+    if (held.state === "running") return { underWay: "running" };
+    if (held.until > now) return held.state === "done" ? { done: true } : { underWay: "unknown", retryAt: held.until };
     asked.delete(key);
     return null;
 }
@@ -215,7 +220,9 @@ export async function communityCheck(api, { groupId, ownId, limitMs = CHECK_LIMI
         if (held.underWay === "unknown") asked.delete(keyOf(ownId, groupId));
         return check;
     }
-    return { ...check, allowed: false, reason: C.UNDER_WAY, ...held };
+    return held.done
+        ? { ...check, allowed: false, reason: C.ALREADY }
+        : { ...check, allowed: false, reason: C.UNDER_WAY, ...held };
 }
 
 const inTime = (api, { groupId, ownId, limitMs }) =>
@@ -286,23 +293,26 @@ async function lookAt(api, { groupId, ownId }) {
  * @param {{groupId: string, ownId: string}} where
  * @returns {Promise<{groupId: string}>}
  * @throws {CommunityError} before anything was sent (`UPGRADE_UNDER_WAY`: another call for this group runs, or had no
- *   answer a short time ago), for Zalo's refusal (with its own sentence), or `RESULT_UNKNOWN` when the answer did not
+ *   answer a short time ago; `ALREADY_COMMUNITY`: one went through), for Zalo's refusal (with its own sentence), or `RESULT_UNKNOWN` when the answer did not
  *   come: the group has to be read again, and nothing may be sent a second time before that
  */
 export async function upgradeToCommunity(api, { groupId, ownId, limitMs = CHECK_LIMIT_MS }) {
     const held = upgradeUnderWay({ groupId, ownId });
+    if (held?.done) throw new CommunityError(C.ALREADY);
     if (held) throw new CommunityError(C.UNDER_WAY, undefined, { retryAt: held.retryAt ?? null });
     const key = keyOf(ownId, groupId);
     // Before anything is awaited, so that of two calls at once only one goes on.
-    asked.set(key, null);
-    let until = null;
+    asked.set(key, { state: "running" });
+    let after = null;
     try {
-        return await askForUpgrade(api, { groupId, ownId, limitMs });
+        const made = await askForUpgrade(api, { groupId, ownId, limitMs });
+        after = { state: "done", until: Date.now() + DONE_KEPT_MS };
+        return made;
     } catch (e) {
-        if (e.code === C.UNKNOWN) until = Date.now() + UNKNOWN_KEPT_MS;
+        if (e.code === C.UNKNOWN) after = { state: "unknown", until: Date.now() + UNKNOWN_KEPT_MS };
         throw e;
     } finally {
-        if (until) asked.set(key, until);
+        if (after) asked.set(key, after);
         else asked.delete(key);
     }
 }

@@ -10,6 +10,7 @@ import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { accountLimits } from "../../src/core/account-limits.js";
 import {
     CHECK_LIMIT_MS,
+    DONE_KEPT_MS,
     communityCheck,
     sendVerificationMessage,
     upgradeToCommunity,
@@ -241,7 +242,16 @@ describe("one upgrade of a group at a time", () => {
         wait.go("");
         assert.deepEqual(await first, { groupId: GROUP });
         assert.equal(s.times("upgradeGroupToCommunity"), 1);
-        assert.equal(upgradeUnderWay(s.where), null);
+    });
+
+    it("after a success the group counts as a community while Zalo still lists it as a group", async () => {
+        const s = session();
+        await upgradeToCommunity(s.api, s.where);
+        const c = await communityCheck(s.api, s.where);
+        assert.deepEqual([c.allowed, c.reason, c.underWay], [false, "ALREADY_COMMUNITY", undefined]);
+        await assert.rejects(upgradeToCommunity(s.api, s.where), { code: "ALREADY_COMMUNITY" });
+        assert.equal(s.times("upgradeGroupToCommunity"), 1);
+        assert.equal(upgradeUnderWay({ ...s.where, now: Date.now() + DONE_KEPT_MS }), null);
     });
 
     it("another group or account is not held by it", async () => {

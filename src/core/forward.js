@@ -9,6 +9,7 @@
 import { assertSharingAllowed } from "./block-sharing.js";
 import { cachedCliMsgId, forwardContent, parseRawData, resolveSenderUid } from "./cached-message.js";
 import { getThreadType } from "./db.js";
+import { isCommunity } from "./group-picture.js";
 import { mediaPlainSize } from "./keystore/media-seal.js";
 import { stickerOfRow } from "./message-extras.js";
 import { fullSticker } from "./stickers.js";
@@ -112,6 +113,8 @@ export async function forwardSource(api, row, ownId) {
         // The server's time of any message this client did not send itself; the cliMsgId when a row lost it.
         ts: Number(row.timestamp) || Number(cliMsgId),
         ...(isMyDocuments && { logSrcType: LOG_SRC_TYPE.MY_CLOUD }),
+        // As far as this process has read the group; one it has not goes as a group.
+        ...(!isMyDocuments && kind === "group" && isCommunity(threadId) && { logSrcType: LOG_SRC_TYPE.COMMUNITY }),
     };
 }
 

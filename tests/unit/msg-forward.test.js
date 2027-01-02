@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CONFIG_DIR } from "../../src/core/credentials.js";
 import { initDb, upsertThread } from "../../src/core/db.js";
 import { forwardAlbum, forwardCached, forwardMediaInfo } from "../../src/core/forward.js";
+import { noteGroupMembers } from "../../src/core/group-picture.js";
 import { ZaloApiError } from "../../src/zalo/errors.js";
 
 const OWN = "100000000000000091";
@@ -88,6 +89,18 @@ describe("forwardCached", () => {
         assert.equal(media.reference.fwLvl, 1);
         assert.deepEqual(r.sent, [{ msgId: "7", cliMsgId: "8" }]);
         assert.equal(r.uploaded, undefined);
+    });
+
+    it("names a community as its source, and a group as a group; both with a group's own source number", async () => {
+        const sourceOf = async (type) => {
+            noteGroupMembers({ [GROUP]: { type, totalMember: 2, memVerList: [`${OWN}_0`, `${SENDER}_0`] } });
+            const api = fake();
+            await forwardCached(api, row("photo", { href: `${URL_}/n.jpg` }, { threadId: GROUP }), to());
+            const [, media] = api.calls[0];
+            return [media.reference.logSrcType, media.decorLog.fw.pmsg.st, media.zsource];
+        };
+        assert.deepEqual(await sourceOf(2), [3, 3, 704]);
+        assert.deepEqual(await sourceOf(1), [2, 2, 704]);
     });
 
     it("an album goes as one: a new id for each target, the places and the total, videos too", async () => {

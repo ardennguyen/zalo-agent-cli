@@ -15,6 +15,7 @@
 
 import { noteProfiles, pickName } from "./contact-names.js";
 import { getGroupInfoWatched } from "./group-exit.js";
+import { recordGroupInfoMembers } from "./known-ids.js";
 import { avatarOf } from "./people-details.js";
 
 /**
@@ -22,6 +23,43 @@ import { avatarOf } from "./people-details.js";
  * URL, and Zalo asks in bounded batches too; 50 is the batch the group commands already use for `getGroupInfo`.
  */
 export const MEMBER_BATCH = 50;
+
+/** People in one page of a group's members, as Zalo asks for them. */
+export const MEMBER_PAGE = 100;
+
+/**
+ * The members of a group whose one answer did not list them all, page by page, one request at a time. It ends where Zalo
+ * says there are no more, when all are there, and at a page that names nobody new (the members are hidden from this
+ * account). A page that fails ends it too, with the people read until then: never an error of its own.
+ *
+ * @param {object} api - logged-in session
+ * @param {string} groupId
+ * @param {string[]} listed - those already known
+ * @param {number} total
+ * @returns {Promise<string[]>}
+ */
+async function pagedUids(api, groupId, listed, total) {
+    const uids = new Set(listed);
+    const idsOf = (list) => (Array.isArray(list) ? list : []).map((m) => String(m?.id ?? m ?? "")).filter(Boolean);
+    // Pages may hold people already listed, so a page without news ends the walk only after those.
+    const expected = Math.ceil(total / MEMBER_PAGE) + 1;
+    const seen = new Set();
+    try {
+        for (let page = 1; page <= expected && uids.size < total; page++) {
+            const reply = await api.getGroupMemberPage(String(groupId), page, MEMBER_PAGE);
+            const people = [...idsOf(reply?.admins), ...idsOf(reply?.currentMems), ...idsOf(reply?.memberIds)];
+            const before = seen.size;
+            for (const id of people) {
+                seen.add(id);
+                uids.add(id);
+            }
+            if (seen.size === before || Number(reply?.hasMoreMember) !== 1) break;
+        }
+    } catch {
+        /* those read until here */
+    }
+    return [...uids];
+}
 
 /**
  * A group's member uids, the way `group members` lists them.
@@ -33,11 +71,15 @@ export const MEMBER_BATCH = 50;
  * A group Zalo answers as disbanded (`removedsGroup`, 161) or not ours (not-a-member) is recorded as gone with the
  * open cache (src/core/group-exit.js), as Zalo does on the same answers.
  *
+ * A large group's answer may hold fewer people than `totalMember`: the others are then read page by page
+ * ({@link pagedUids}).
+ *
  * @param {object} api - logged-in session
  * @param {string} groupId
- * @returns {Promise<{found: boolean, name: string|null, uids: string[], totalMember: number, creatorId: string|null,
- *   adminIds: string[]}>} `found` is false when Zalo's answer does not include the group at all;
- *   `totalMember` is Zalo's own count, which can exceed `uids.length`
+ * @returns {Promise<{found: boolean, name: string|null, uids: string[], totalMember: number, complete: boolean,
+ *   creatorId: string|null, adminIds: string[]}>} `found` is false when Zalo's answer does not include the group at all;
+ *   `totalMember` is Zalo's own count; `complete` is false when `uids` still holds fewer, as in a community that hides
+ *   its members from this account
  */
 export async function groupMemberUids(api, groupId) {
     let ownId = null;
@@ -49,13 +91,17 @@ export async function groupMemberUids(api, groupId) {
     const result = await getGroupInfoWatched(api, ownId === null ? null : String(ownId), [String(groupId)]);
     const groupData = result?.gridInfoMap?.[groupId];
     const memVerList = groupData?.memVerList || [];
-    const uids = memVerList.map((mv) => mv.split("_")[0]).filter(Boolean);
-    const totalMember = groupData?.totalMember ?? uids.length;
+    const listed = memVerList.map((mv) => mv.split("_")[0]).filter(Boolean);
+    const totalMember = groupData?.totalMember ?? listed.length;
+    const uids = groupData && listed.length < totalMember ? await pagedUids(api, groupId, listed, totalMember) : listed;
+    if (uids !== listed && ownId !== null)
+        recordGroupInfoMembers(String(ownId), { gridInfoMap: { [groupId]: { memVerList: uids } } });
     return {
         found: Boolean(groupData),
         name: groupData?.name ?? null,
         uids,
         totalMember,
+        complete: uids.length >= totalMember,
         creatorId: groupData?.creatorId ? String(groupData.creatorId) : null,
         adminIds: Array.isArray(groupData?.adminIds) ? groupData.adminIds.map(String) : [],
     };

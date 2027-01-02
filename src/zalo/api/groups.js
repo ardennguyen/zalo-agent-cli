@@ -176,6 +176,25 @@ export const GROUP_UPGRADE_COMMUNITY = groupGet("/api/group/upgrade/community", 
     language: ctx.language,
 }));
 
+/** `GET {group}/api/group/quota/community`: whether the account may own one more community. Changes nothing. */
+export const GROUP_COMMUNITY_QUOTA = groupGet("/api/group/quota/community", 12181, (a, ctx) => ({
+    language: ctx.language,
+    grId: a.groupId,
+}));
+
+/**
+ * `GET {group}/api/group/getgi/v2`: one group with one page of its members, for a group whose members do not all come
+ * with {@link GROUP_INFO}. The owner and admins are in `admins`, the others in `currentMems`.
+ */
+export const GROUP_MEMBER_PAGE = groupGet("/api/group/getgi/v2", 11162, (a, ctx) => ({
+    grid: a.groupId,
+    avatar_size: GROUP_AVATAR_SIZE,
+    member_avatar_size: GROUP_AVATAR_SIZE,
+    mpage: a.page,
+    mcount: a.count,
+    imei: ctx.imei,
+}));
+
 /** `GET {group}/api/group/link/join`. */
 export const GROUP_LINK_JOIN = groupGet("/api/group/link/join", 11825, (a, ctx) => ({
     link: a.link,
@@ -514,6 +533,24 @@ export function groupMethods(s) {
          * @returns {Promise<unknown>}
          */
         upgradeGroupToCommunity: (groupId) => s.call(GROUP_UPGRADE_COMMUNITY, { groupId }),
+
+        /**
+         * Whether the account may own one more community.
+         *
+         * @param {string|null} [groupId] - the group it is for
+         * @returns {Promise<{canUpgr: number|boolean, error_message_localize?: string}>}
+         */
+        getCommunityQuota: (groupId = null) => s.call(GROUP_COMMUNITY_QUOTA, { groupId }),
+
+        /**
+         * One page of a group's members.
+         *
+         * @param {string} groupId
+         * @param {number} [page] - from 1
+         * @param {number} [count] - people in a page
+         * @returns {Promise<{admins?: object[], currentMems?: object[], hasMoreMember?: number}>}
+         */
+        getGroupMemberPage: (groupId, page = 1, count = 100) => s.call(GROUP_MEMBER_PAGE, { groupId, page, count }),
 
         /**
          * Join a group by its invite link.

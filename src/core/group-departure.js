@@ -11,11 +11,14 @@
  * - **Disperse** (disband) deletes the group for every member ("Mời tất cả mọi người rời nhóm và xóa tin nhắn? Nhóm đã
  *   giải tán sẽ KHÔNG THỂ khôi phục"). Only the owner can; anyone else is refused before anything is sent.
  *
+ * One leaves a **community** quietly, always, as Zalo does: only its owner and admins are told, whatever was asked.
+ *
  * Each is two halves so a caller can ask its confirmation in between: `plan…` reads the group and refuses what
  * cannot go ahead (nothing sent), `run…` sends. Neither writes zalo.db; the caller records the exit
  * (`recordOwnExit`, src/core/group-exit.js).
  */
 import { getGroupInfoWatched } from "./group-exit.js";
+import { isCommunityOf } from "./group-picture.js";
 
 /** Why a leave or disperse was refused before anything was sent (`code` on {@link GroupDepartureError}). */
 export const DEPARTURE_CODES = Object.freeze({
@@ -60,7 +63,7 @@ export class GroupDepartureError extends Error {
  * @param {string} groupId
  * @param {string|null} ownId
  * @returns {Promise<{found: boolean, name: string|null, role: "owner"|"deputy"|"member"|null, creatorId: string|null,
- *   memberIds: string[], totalMember: number, others: number}>} `memberIds` is what Zalo listed (it can be fewer than
+ *   memberIds: string[], totalMember: number, others: number, community: boolean}>} `memberIds` is what Zalo listed (it can be fewer than
  *   `totalMember` in a big group); `others` counts the members besides this account
  */
 export async function groupRole(api, groupId, ownId) {
@@ -68,7 +71,8 @@ export async function groupRole(api, groupId, ownId) {
     const result = await getGroupInfoWatched(api, ownId ? String(ownId) : null, [gid]);
     const g = result?.gridInfoMap?.[gid];
     if (!g) {
-        return { found: false, name: null, role: null, creatorId: null, memberIds: [], totalMember: 0, others: 0 };
+        const none = { name: null, role: null, creatorId: null, memberIds: [], totalMember: 0, others: 0 };
+        return { found: false, ...none, community: false };
     }
     const memberIds = (Array.isArray(g.memVerList) ? g.memVerList : [])
         .map((mv) => String(mv).split("_")[0])
@@ -79,7 +83,8 @@ export async function groupRole(api, groupId, ownId) {
     const adminIds = Array.isArray(g.adminIds) ? g.adminIds.map(String) : [];
     const role = !me ? null : creatorId === me ? "owner" : adminIds.includes(me) ? "deputy" : "member";
     const others = Math.max(0, totalMember - 1);
-    return { found: true, name: g.name ?? null, role, creatorId, memberIds, totalMember, others };
+    const community = isCommunityOf(g.type, totalMember);
+    return { found: true, name: g.name ?? null, role, creatorId, memberIds, totalMember, others, community };
 }
 
 /** "group <id>" or "group "Name" (<id>)". */
@@ -93,7 +98,7 @@ function label(groupId, name) {
  *
  * @param {object} api
  * @param {{groupId: string, ownId: string|null, newOwner?: string|null, randomOwner?: boolean}} opts
- * @returns {Promise<{groupId: string, name: string|null, role: string|null, others: number,
+ * @returns {Promise<{groupId: string, name: string|null, role: string|null, others: number, community: boolean,
  *   handOver: "chosen"|"random"|null, newOwner: string|null}>}
  * @throws {GroupDepartureError}
  */
@@ -111,7 +116,8 @@ export async function planLeave(api, { groupId, ownId, newOwner = null, randomOw
             `This account is not in ${where} (already left, removed, or it was disbanded), so there is nothing to leave.`,
         );
     }
-    const base = { groupId: gid, name: info.name, role: info.role, others: info.others };
+    const { name, role, others, community } = info;
+    const base = { groupId: gid, name, role, others, community };
     if (info.role !== "owner") {
         if (next || randomOwner) {
             throw new GroupDepartureError(
@@ -168,7 +174,7 @@ export async function planLeave(api, { groupId, ownId, newOwner = null, randomOw
  *
  * @param {object} api
  * @param {Awaited<ReturnType<typeof planLeave>>} plan
- * @param {{silent?: boolean}} [opts]
+ * @param {{silent?: boolean}} [opts] - a community is always left quietly
  * @returns {Promise<{left: true, handOver: string|null, newOwner: string|null, memberError?: unknown[]}>}
  * @throws the Zalo error; when the hand-over went through and the leave did not, it carries `ownershipTransferred`
  */
@@ -176,7 +182,7 @@ export async function runLeave(api, plan, { silent = false } = {}) {
     if (plan.handOver === "chosen") await api.changeGroupOwner(plan.newOwner, plan.groupId);
     let res;
     try {
-        res = await api.leaveGroup(plan.groupId, Boolean(silent));
+        res = await api.leaveGroup(plan.groupId, Boolean(silent || plan.community));
     } catch (e) {
         if (plan.handOver === "chosen") {
             e.ownershipTransferred = plan.newOwner;

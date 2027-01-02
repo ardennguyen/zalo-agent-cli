@@ -21,7 +21,7 @@ const THIRD = "2000000000000000003";
 const STRANGER = "2000000000000000009";
 
 /** Zalo's getmg-v2 answer for GID: who created it, the deputies, and the members ("uid_version"). */
-function groupInfo({ creatorId, adminIds = [], members }) {
+function groupInfo({ creatorId, adminIds = [], members, type = 1 }) {
     return {
         removedsGroup: [],
         unchangedsGroup: [],
@@ -31,6 +31,7 @@ function groupInfo({ creatorId, adminIds = [], members }) {
                 name: "Nhóm thử",
                 creatorId,
                 adminIds,
+                type,
                 totalMember: members.length,
                 memVerList: members.map((u) => `${u}_0`),
             },
@@ -87,6 +88,15 @@ describe("group leave and disperse reach Zalo as Zalo expects", () => {
                 assert.equal(fake.calls("/api/group/leave")[0].params.silent, 1);
             });
         }
+
+        it("leaves a community silently without asking for it, and the question says so", async () => {
+            setGroup({ creatorId: OTHER, members: [OTHER, FAKE.ownId, THIRD], type: 2 });
+            const asked = await run("leave", GID);
+            assert.match(JSON.parse(asked.stdout).wouldDo, /silently/);
+            const r = await run("leave", GID, "--yes");
+            assert.equal(r.exitCode, null, `leave failed: ${r.stdout} ${r.stderr}`);
+            assert.equal(fake.calls("/api/group/leave")[0].params.silent, 1);
+        });
 
         it("is asked first: without --yes nothing is sent (exit 2)", async () => {
             const r = await run("leave", GID);

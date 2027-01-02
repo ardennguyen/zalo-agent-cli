@@ -459,7 +459,7 @@ export function registerGroupCommands(program) {
                     "group.leave",
                     {
                         groupId,
-                        silent: Boolean(opts.silent),
+                        silent: Boolean(opts.silent) || plan.community,
                         newOwner: plan.newOwner,
                         randomOwner: plan.handOver === "random",
                     },

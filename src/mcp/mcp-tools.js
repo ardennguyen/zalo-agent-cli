@@ -5800,7 +5800,7 @@ export function registerTools(
                     action === "leave"
                         ? {
                               groupId: gid,
-                              silent: silent === true,
+                              silent: silent === true || leavePlan.community,
                               newOwner: leavePlan.newOwner,
                               randomOwner: leavePlan.handOver === "random",
                           }
@@ -5885,7 +5885,7 @@ export function registerTools(
                         return ok({ action, success: true, groupId: gid, name: groupName });
                     }
                     case "leave": {
-                        const quiet = silent === true;
+                        const quiet = silent === true || leavePlan.community;
                         const res = await runLeave(api, leavePlan, { silent: quiet });
                         const memberError = Array.isArray(res?.memberError) ? res.memberError : [];
                         // As Zalo does on the API's success: the group's local history goes now (or is kept flagged,

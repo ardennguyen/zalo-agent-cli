@@ -10,7 +10,7 @@ Guarded actions are marked (G). Required arguments follow each action.
 | `create` | `name`, `userIds` (no groupId) |
 | `add_members` | `userIds`; `reasons` says why Zalo refused someone, when the code is known |
 | `remove_member` (G) | `userId` |
-| `leave` (G) | `silent?`; the owner of a group with members gives `newOwner` or `randomOwner: true` |
+| `leave` (G) | `silent?` (a community is always left silently); the owner of a group with members gives `newOwner` or `randomOwner: true` |
 | `rename` | `name` (every member sees it) |
 | `avatar` | `file` (`{fileId}`, `{url}`, `{data, name}`) or `filePath` on the server's machine |
 | `add_admin` / `remove_admin` (G) | `userIds` |

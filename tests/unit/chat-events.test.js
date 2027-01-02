@@ -165,6 +165,25 @@ describe("auto-delete and block sharing", () => {
         assert.deepEqual([chatEventOf(row, OWN).on, chatEventOf(row, OWN).byMe], [true, true]);
     });
 
+    it("block sharing that ended by itself says why, where that reason can be", () => {
+        let ts = AT;
+        const off = (subAct, over = {}) => {
+            const ev = { threadId: G, threadType: "group", blocked: false, by: HA, ts: ++ts, control: { subAct } };
+            const r = storeConversationEventRow({ event: "block_sharing_changed", ...ev, ...over }, { ownId: OWN });
+            const row = lines(over.threadId ?? G).find((m) => m.msgId === r.msgId);
+            return [row.text, chatEventOf(row, OWN).ended];
+        };
+        const byHand = "Hà đã cho phép chia sẻ nội dung trò chuyện này.";
+        assert.deepEqual(off(1), ["Chặn chia sẻ không được hỗ trợ trong cộng đồng.", "community"]);
+        assert.deepEqual(off(3), ["Chặn chia sẻ đã tắt do nhóm đổi trưởng nhóm.", "owner"]);
+        assert.deepEqual(off(2, { by: OWN }), ["Chặn chia sẻ đã tắt do gói zBusiness hết hạn.", "plan"]);
+        assert.deepEqual(off(2), [byHand, undefined], "somebody else's plan is not told");
+        assert.deepEqual(off(0), [byHand, undefined]);
+        assert.deepEqual(off(1, { threadId: DM, threadType: "dm" }), [byHand, undefined], "a chat of two is none");
+        const on = off(1, { blocked: true });
+        assert.deepEqual(on, ["Hà đã bật Chặn chia sẻ.", undefined]);
+    });
+
     it("a conversation the cache does not know gets no line", () => {
         assert.equal(storeConversationEventRow(auto({ threadId: "12345", ttl: 0 })).stored, false);
     });

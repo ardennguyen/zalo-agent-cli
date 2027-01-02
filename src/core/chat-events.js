@@ -48,7 +48,7 @@ const PIN_KINDS = new Set(["pinned", "pin_updated", "unpinned"]);
 /** The group settings Zalo writes a line about. */
 export const TOLD_SETTINGS = Object.freeze(["joinAppr", "lockViewMember"]);
 
-/** Why an auto-delete time ended by itself, by the control's `subAct`. */
+/** Why an auto-delete time or a block of sharing ended by itself, by the control's `subAct`. */
 const ENDED = Object.freeze({ 1: "community", 2: "plan", 3: "owner" });
 
 /** What a pinned item is, by Zalo's topic type. */
@@ -232,9 +232,17 @@ export function conversationEvent(ev, { ownId = null, nameOf = (id) => nameFor(i
     }
     if (ev?.event === "block_sharing_changed") {
         const on = Boolean(ev.blocked);
+        // A group's own reasons; the plan's end is told to the one whose plan it was.
+        const reason = on ? null : (ENDED[Number(ev.control?.subAct)] ?? null);
+        const ended = (reason === "plan" ? actor === "Bạn" : ev.threadType === "group") ? reason : null;
+        const sentence = {
+            community: "Chặn chia sẻ không được hỗ trợ trong cộng đồng.",
+            plan: "Chặn chia sẻ đã tắt do gói zBusiness hết hạn.",
+            owner: "Chặn chia sẻ đã tắt do nhóm đổi trưởng nhóm.",
+        }[ended];
         return {
-            event: { kind: "block_sharing", on, by },
-            text: said(actor, on ? "đã bật Chặn chia sẻ." : "đã cho phép chia sẻ nội dung trò chuyện này."),
+            event: { kind: "block_sharing", on, by, ...(ended && { ended }) },
+            text: sentence ?? said(actor, on ? "đã bật Chặn chia sẻ." : "đã cho phép chia sẻ nội dung trò chuyện này."),
         };
     }
     return null;

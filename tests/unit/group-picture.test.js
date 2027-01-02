@@ -216,11 +216,13 @@ describe("a community, and a group found by a member's name", () => {
     it("is one by its type, or by an event when it becomes one", () => {
         read(["1", "3"]);
         assert.equal(isCommunity("7"), false);
-        event("update", { groupType: 2 });
+        assert.equal(event("group_type", { groupType: 2 }), false, "known: nothing to read again");
         assert.equal(isCommunity("7"), true);
         read(["1", "3"], { type: 2 });
         assert.equal(isCommunity("7"), true);
         assert.equal(isCommunity("8"), false);
+        const unread = noteMemberEvent({ act: "group_type", threadId: "8", data: { groupType: 2 } });
+        assert.equal(unread, true, "one never read is read now");
     });
 
     it("a group of type 0 is one above 100 members, and follows who comes and goes; no other type is", () => {

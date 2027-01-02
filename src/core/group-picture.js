@@ -99,7 +99,8 @@ export function noteGroupMembers(infoMap) {
  * Follow a live member event of a group already read: who came, who went, the new owner, and the count it gives.
  *
  * @param {object} event - the listener's `group_event`
- * @returns {boolean} whether the group has to be read again: its status changed, and the event does not say to what
+ * @returns {boolean} whether the group has to be read again: its status changed and the event does not say to what, or
+ *   its kind did and the group was never read
  */
 export function noteMemberEvent(event) {
     const d = event?.data;
@@ -110,6 +111,7 @@ export function noteMemberEvent(event) {
         if (held) Object.assign(held, { frozen: isFrozen(d.status), checkedAt: Date.now() });
         return false;
     }
+    if (act === "group_type" && !held) return Boolean(event?.threadId);
     if (!held || !d) return false;
     const people = listOf(d.updateMembers)
         .map((m) => idOf(m?.id ?? m))

@@ -1,6 +1,6 @@
 /**
  * What happened in a conversation besides messages, as a sentence and as data: a group renamed, its picture, settings,
- * join link or pins changed, members come and gone, the auto-delete time set, sharing blocked. The listener keeps each
+ * join link or pins changed, members come and gone, made a community, the auto-delete time set, sharing blocked. The listener keeps each
  * as a row (./live-store.js); `zalo_get_history` and `msg history --json` give the row's `event` beside its sentence, so
  * a screen can write it in the reader's language.
  *
@@ -9,6 +9,7 @@
 import { parseRawData } from "./cached-message.js";
 import { nameFor } from "./contact-names.js";
 import { lastSenderNameIn } from "./db.js";
+import { isCommunityOf } from "./group-picture.js";
 
 /** The row type of a change of the conversation itself (auto-delete, block sharing). */
 export const CONVERSATION_EVENT_TYPE = "conv_event";
@@ -28,7 +29,18 @@ const KINDS = Object.freeze({
     new_pin_topic: "pinned",
     update_pin_topic: "pin_updated",
     unpin_topic: "unpinned",
+    group_type: "community",
 });
+
+/**
+ * Whether a group event says something the conversation shows: a changed kind of group does only when the group became
+ * a community.
+ *
+ * @param {string} type - the event type, lower case
+ * @param {object} data - the event's data
+ * @returns {boolean}
+ */
+export const isToldEvent = (type, data) => type !== "group_type" || isCommunityOf(data?.groupType);
 
 const MEMBER_KINDS = new Set(["joined", "left", "removed", "blocked", "admin_added", "admin_removed", "owner_changed"]);
 const PIN_KINDS = new Set(["pinned", "pin_updated", "unpinned"]);
@@ -95,7 +107,7 @@ export function isNewOwner(type, data) {
 function groupEventData(stored, threadId, ownId) {
     const d = stored?.data ?? {};
     const kind = isNewOwner(stored?.type, d) ? "owner_changed" : KINDS[stored?.type];
-    if (!kind) return null;
+    if (!kind || !isToldEvent(stored.type, d)) return null;
     const by = text(d.sourceId ?? d.actorId);
     const out = {
         kind,
@@ -170,6 +182,8 @@ export function groupChangeSentence(type, data, { actor, setting = null }) {
         const name = text(data?.groupName);
         return name ? said(actor, `đổi tên nhóm thành "${name}".`) : null;
     }
+    // Zalo names nobody here: a large group can become one by itself.
+    if (kind === "community") return "Nhóm đã được nâng cấp lên cộng đồng";
     if (kind === "avatar") return said(actor, "đổi ảnh đại diện nhóm.");
     if (kind === "link") return said(actor, "đã cập nhật link tham gia nhóm.");
     if (kind === "setting") {

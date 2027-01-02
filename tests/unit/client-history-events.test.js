@@ -883,6 +883,19 @@ describe("clientEvents: what other people and the account's other devices change
         assert.deepEqual([reminder.action, reminder.kind], ["removed", "reminder"]);
     });
 
+    it("a group that became a community says so", () => {
+        const { events, all } = clientEvents();
+        for (const groupType of [2, 1])
+            events.group({ act: "group_type", threadId: "g1", data: { groupId: "g1", groupType } });
+        assert.deepEqual(
+            all().map((e) => [e.action, e.threadId, e.community]),
+            [
+                ["type", "g1", true],
+                ["type", "g1", undefined],
+            ],
+        );
+    });
+
     it("poll, reminder due, account and conversation changes, and resync", () => {
         const { events, all } = clientEvents();
         events.poll(

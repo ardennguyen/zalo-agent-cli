@@ -60,6 +60,7 @@ import {
     conversationEvent,
     groupChangeSentence,
     isNewOwner,
+    isToldEvent,
 } from "./chat-events.js";
 import { recordGroupEventMembers } from "./known-ids.js";
 
@@ -1119,6 +1120,7 @@ const SYSTEM_LINE_EVENTS = new Set([
     "new_pin_topic",
     "update_pin_topic",
     "unpin_topic",
+    "group_type",
 ]);
 
 /** The system lines that say something happened to members. */
@@ -1265,6 +1267,7 @@ export function storeGroupEventRow(event, { ownId = null } = {}) {
     const threadId = event?.threadId;
     if (threadId === undefined || threadId === null) return { stored: false, reason: "no thread" };
     const d = event?.data || {};
+    if (!isToldEvent(type, d)) return { stored: false, reason: "not a system-line event" };
     const ts = Number(d.time) || Number(d.ts) || Date.now();
     try {
         // The line below may give way to the phone's, which does not say who joined.

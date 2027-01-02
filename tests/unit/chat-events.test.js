@@ -107,6 +107,14 @@ describe("a group's changes", () => {
         assert.equal(heard("add_admin", { creatorId: "9", updateMembers: people("5") }).event.kind, "admin_added");
     });
 
+    it("the group became a community: one line that names nobody; any other kind of group is no line", () => {
+        const { text, event } = heard("group_type", { groupId: G, groupType: 2 });
+        assert.equal(text, "Nhóm đã được nâng cấp lên cộng đồng");
+        assert.deepEqual(event, { kind: "community", by, byMe: false });
+        const other = { type: "group_type", threadId: G, data: { sourceId: HA, time: "9", groupType: 1 } };
+        assert.equal(storeGroupEventRow(other, { ownId: OWN }).stored, false);
+    });
+
     it("a row restored from the phone, and a message, have no event", () => {
         const row = { type: "group_event", raw_data: JSON.stringify({ src: "sync-v2", msgType: 20 }) };
         assert.equal(chatEventOf(row, OWN), null);

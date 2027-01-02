@@ -290,6 +290,7 @@ import {
     FRIEND_EXTRA_ACTIONS,
     FRIEND_EXTRA_INPUTS,
     GROUP_EXTRA_ACTIONS,
+    PERSONS_ONLY,
     GROUP_EXTRA_INPUTS,
 } from "./actions-social.js";
 
@@ -689,6 +690,12 @@ const TYPED_BY_OWNER_REFUSED =
     "NOT_A_PERSONS_CREDENTIAL: `typedByOwner` is for a chat client in which the account's owner types: its credential is " +
     "listed in `routing.unmarkedCredentials`, bound to no agent, and its message answers none (no `forMsgId`). Nothing " +
     "was sent.";
+
+/** zalo_group's actions that only a person takes (PERSONS_ONLY, ./actions-social.js), asked for by anything else. */
+const ONLY_A_PERSON =
+    "ONLY_THE_OWNER: making a community of a group cannot be undone, and the verification message goes to the account's " +
+    "owner, so no agent or app does either, with `confirm` or without. Tell the owner: they do it themselves in the chat " +
+    "client they use with this server, or in Zalo. Nothing was sent.";
 
 /** What a send is, for telling a repeat from another message under the same id (src/core/send-once.js). */
 const contentOfSend = (args) =>
@@ -3982,6 +3989,8 @@ export function registerTools(
                     totalMember: group.totalMember,
                     count: members.length,
                     members,
+                    // Fewer than `totalMember`: the group hides its members from this account, or a page was not read.
+                    ...(!group.complete && { complete: false }),
                     ...(warnings.length > 0 && { warnings }),
                 });
             } catch (e) {
@@ -5700,7 +5709,7 @@ export function registerTools(
         {
             title: "Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, upgrade_community, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info, community_check, verify_status. Only the owner in person: upgrade_community, verify_message. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z
@@ -5736,6 +5745,12 @@ export function registerTools(
         },
         async (args, extra) => {
             // The actions added with the action tools run through the shared runner (src/mcp/action-tool.js).
+            if (PERSONS_ONLY.includes(args.action)) {
+                const who = callerOf(null);
+                const person = args.typedByOwner === true && who?.unmarked === true;
+                const agents = who?.agent || server?.caller?.agent;
+                if (!person || agents || args.forMsgId || args.callId) return err(ONLY_A_PERSON);
+            }
             if (Object.hasOwn(GROUP_EXTRA_ACTIONS, args.action)) return groupExtra(args, extra);
             const { action, groupId, name, userIds, userId, silent, newOwner, randomOwner, confirm, dryRun, ticket } =
                 args;

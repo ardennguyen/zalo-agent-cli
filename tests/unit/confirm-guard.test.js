@@ -228,6 +228,7 @@ const GUARDED_CLI = [
     ["group transfer-owner", [G, U]],
     ["group block-member", [G, U]],
     ["group upgrade-community", [G]],
+    ["group verify-message", [G]],
     ["group disable-link", [G]],
     ["group settings", [G, "--no-join-appr"]],
     ["friend remove", [U]],

@@ -101,6 +101,8 @@ export const CLI_ID_GUARDS = {
     // The member blocked is out of the group, and a join request came from Zalo: only the group is checked.
     "group unblock-member": groupAt(0),
     "group upgrade-community": groupAt(0),
+    "group community-check": groupAt(0),
+    "group verify-message": groupAt(0),
     "group leave": (cmd, args) => {
         const owner = cmd.opts().newOwner;
         return [

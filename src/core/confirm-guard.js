@@ -89,6 +89,12 @@ export const GUARDS = Object.freeze({
         irreversible: true,
         what: (t) => `make group ${t.groupId} a community; it cannot become a group again`,
     },
+    "group.verifyMessage": {
+        cli: "group verify-message",
+        mcp: "zalo_group verify_message",
+        irreversible: true,
+        what: (t) => `have Zalo send this account's owner a message to verify the account with, for group ${t.groupId}`,
+    },
     "group.disperse": {
         cli: "group disperse",
         mcp: "zalo_group disperse",

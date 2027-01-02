@@ -577,6 +577,11 @@ several messages is one call: only its first message reaches the responder, with
 rest is in the history). A repeat under the same `clientId` sends nothing and calls nobody, and
 the first message stays what it was, with or without the flag on the repeat. In a Zalo Bot's conversation it changes nothing.
 
+`zalo_group` `upgrade_community` (a group becomes a community, which cannot be undone) and `verify_message` (Zalo sends the
+account's owner the message to verify the account with) ask for the same flag and the same credential. Without them they are
+refused (`ONLY_THE_OWNER`), with `confirm` or without and in every confirm mode: no agent and no app does either. The CLI has
+both, with `--yes`.
+
 **`routing.myDocuments`** (account) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: where the
 owner's own messages in My Documents go. My Documents is also his folder of notes and files, so with this key only a
 tagged message goes to an agent: with an agent handler, the call forms that work elsewhere for that agent:

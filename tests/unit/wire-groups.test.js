@@ -1,6 +1,6 @@
 /**
  * The groups area on the wire (src/zalo/api/groups.js), built by `createApi` on a logged-in context of the fake
- * Zalo (design 3.1 and 3.3, package GRP): all 28 methods.
+ * Zalo (design 3.1 and 3.3, package GRP): all 30 methods.
  *
  * Each case has two parts:
  *
@@ -133,6 +133,8 @@ const CASES = [
     ["getGroupBlockedMember", "getGroupBlockedMember", [{}, G], { blocked_members: [{ id: U }], has_more: 0 }],
     ["getGroupBlockedMember/page", "getGroupBlockedMember", [{ page: 2, count: 20 }, G], { blocked_members: [] }],
     ["upgradeGroupToCommunity", "upgradeGroupToCommunity", [G], ""],
+    ["getCommunityQuota", "getCommunityQuota", [G], { canUpgr: 1 }],
+    ["getGroupMemberPage", "getGroupMemberPage", [G], { admins: [], currentMems: [{ id: U }], hasMoreMember: 0 }],
     ["joinGroupLink", "joinGroupLink", [LINK], ""],
     ["getPendingGroupMembers", "getPendingGroupMembers", [G], { users: [{ uid: U, dpn: "Pending" }], time: 0 }],
     [
@@ -167,7 +169,7 @@ const CASES = [
     ["disperseGroup", "disperseGroup", [G], ""],
 ];
 
-/** The 28 methods of the area (spec-groups 1-8, spec-sweep 1.2 groups). */
+/** The 30 methods of the area (spec-groups 1-8, spec-sweep 1.2 groups). */
 const METHODS = [...new Set(CASES.map(([, method]) => method))];
 
 /** One call each method makes for the error cases. */
@@ -194,9 +196,9 @@ describe("groups on the wire (wire-groups)", () => {
 
     after(() => wire?.close());
 
-    it("covers all 28 methods of the area", () => {
+    it("covers all 30 methods of the area", () => {
         // Red when a method of the area has no case here, or a case names a method the area does not have.
-        assert.equal(METHODS.length, 28);
+        assert.equal(METHODS.length, 30);
         assert.deepEqual(Object.keys(groupMethods({})).sort(), [...METHODS].sort());
     });
 

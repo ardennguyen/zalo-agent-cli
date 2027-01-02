@@ -9,6 +9,39 @@ commit; the GitHub Release body is a copy of that section (see `docs/RELEASE.md`
 
 ## [Unreleased]
 
+#### Changed
+
+- **Only the account's owner in person makes a community of a group.** `zalo_group` `upgrade_community` is refused
+  (`ONLY_THE_OWNER`) to every agent and app, with `confirm` or without and in every confirm mode: it cannot be undone. The
+  owner does it in Zalo, in a chat client that uses this server (`typedByOwner: true` from a credential in
+  `routing.unmarkedCredentials`), or with `group upgrade-community --yes`. **A chat client made before this has to send
+  `typedByOwner` for it, also for a group it has just created.**
+- `group upgrade-community` asks for `--yes`, as the other steps that cannot be undone do.
+- The upgrade is checked first and asked for once. When Zalo's answer does not come, the reply says that the result is not
+  known (`RESULT_UNKNOWN`) instead of a plain failure: read the group before anything else.
+- A community is always left quietly, as Zalo does: only its owner and admins are told.
+
+#### Added
+
+- **Whether Zalo would make a group a community now, and why not**: `group community-check` and `zalo_group`
+  `community_check` (the owner, a bot in the group, the communities owned, Zalo's own count with its sentence, the
+  account's verification). It changes nothing.
+- **Verifying the account for it**: `group verify-status` / `verify_status`, and `group verify-message --yes` /
+  `verify_message`, which has Zalo send the owner the message to verify with. A refusal says when the next message is
+  allowed (`retryAt`). Like the upgrade, the message is for the owner in person only.
+- `limits.community` in `account status`: from how many members Zalo offers the upgrade, whether it offers it, and how many
+  members a community may have when Zalo says so.
+- A group that becomes a community leaves a line in its history.
+
+#### Fixed
+
+- **All members of a large group are listed.** Zalo's one answer may hold only some of them; the others are now read page
+  by page. Where Zalo still lists fewer than the group has (a community can hide its members), the reply says
+  `complete: false`.
+- An invitation to a community, and a message forwarded from one, say so. A block of sharing that ended because the group
+  became a community gives that reason.
+- After a gap in the connection the groups are read again, so one that became a community meanwhile is known as one.
+
 ## [4.11.1] — 2027-01-01
 
 #### Fixed

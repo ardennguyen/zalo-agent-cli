@@ -99,7 +99,8 @@ export function checkInputs(action, args, needs) {
  * - `preview(a, ctx)`: more for a guarded action's dry run (what `conv forget --dry-run` lists);
  * - `run(a, ctx, extra)`: the session call; returns the reply's fields (the action's name is added), or
  *   `{needsReply}` for a "needs X" reply (pinRequired with a secure page link), returned as an error reply;
- * - `fail(e, a)`: a clearer message for a known refusal from Zalo, or nothing.
+ * - `fail(e, a)`: a clearer message for a known refusal from Zalo, or nothing;
+ * - `failFields(e)`: what a client reads of a failure beside its text, or nothing (the reply's `structuredContent`).
  *
  * `dryRun` on an action that is not asked about first is refused: it would otherwise be ignored, and the action done.
  *
@@ -162,7 +163,9 @@ export function actionTool(tool, actions, ctx) {
             return ctx.ok({ action, ...out });
         } catch (e) {
             console.error(`[mcp-tools] ${tool} ${action} error:`, e.message);
-            return ctx.err(def.fail?.(e, a) || e.message);
+            const refusal = ctx.err(def.fail?.(e, a) || e.message);
+            const fields = def.failFields?.(e);
+            return fields ? { ...refusal, structuredContent: fields } : refusal;
         }
     };
 }

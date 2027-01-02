@@ -27,6 +27,8 @@ function num(v, min = 1) {
     return Number.isFinite(n) && n >= min ? n : null;
 }
 const count = (v) => num(v, 0);
+/** A switch of the settings, or unknown when they do not carry it. */
+const flag = (v) => fromRow(typeof v === "boolean" ? v : count(v) === null ? null : Number(v) > 0);
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -171,6 +173,9 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
     const shop = f.product_catalog ?? {};
     const invite = s.multi_group_settings ?? f.multi_group_settings;
     const fileSource = file?.fromSettings ? "zalo" : "default";
+    const privacy = s.group_privacy ?? f.group_privacy ?? {};
+    const community = { ...privacy, ...privacy.community };
+    const verify = s.profile?.verification ?? f.profile?.verification ?? {};
     return {
         recallSeconds: from(num(s.chat?.time_undomsg), 300),
         recall: { messages: from(num(f.max_msg_per_recall), 50) },
@@ -238,6 +243,17 @@ export function accountLimits(settings, { pkgId = null, zcloudPaid = null, file 
         friends: fromRow(count(row.contact?.limit_num_friend)),
         groupsJoined: fromRow(count(row.group?.limit_group_joined)),
         communitiesOwned: fromRow(count(row.group?.quota_community_owner)),
+        // Making a community of a group (./community-upgrade.js). `enabled` and `members` are null when Zalo does not say.
+        community: {
+            enabled: flag(community.enable_upgrade),
+            members: fromRow(num(community.max_expand_member)),
+            from: from(num(community.grouptype_threshold), 100),
+            warnFrom: from(num(community.minimum_warn_upgrade), 100),
+            anySize: flag(row.group?.enable_create_community_any_size),
+            messageDelayMs: from(num(verify.send_oa_delay), 120_000),
+            messages: from(num(verify.send_oa_limit), 3),
+            messagesInMs: from(num(verify.send_oa_reset), 900_000),
+        },
         autoReplies: {
             max: fromRow(count(row.ar?.limit_template_create)),
             active: fromRow(count(row.ar?.limit_template_active)),

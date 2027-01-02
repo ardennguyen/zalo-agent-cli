@@ -671,4 +671,71 @@ export default {
         error: null,
         result: "",
     },
+    "verification-message": {
+        requests: [
+            {
+                method: "POST",
+                service: "profile",
+                path: "/api/social/ekyc/push-oa",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "700",
+                    zpw_type: "30",
+                },
+                params: {
+                    uid: "1234567890123456789",
+                    groupName: "Fake group",
+                    type: "UPGRADE_COMMUNITY",
+                },
+                paramsOrder: ["uid", "groupName", "type"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    "content-type": "application/x-www-form-urlencoded",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: {},
+                formOrder: ["params"],
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {},
+    },
+    "verification-status": {
+        requests: [
+            {
+                method: "GET",
+                service: "profile",
+                path: "/api/social/profile/verification/status",
+                queryOrder: ["zpw_ver", "zpw_type"],
+                query: {
+                    zpw_ver: "700",
+                    zpw_type: "30",
+                },
+                params: null,
+                paramsOrder: null,
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: null,
+                formOrder: null,
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {
+            status: -5,
+        },
+    },
 };

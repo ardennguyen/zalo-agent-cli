@@ -291,6 +291,18 @@ describe("wire: profile (src/zalo/api/profile.js)", () => {
             assert.equal(req.body, null);
         });
 
+        it("getVerificationStatus: GET without params", async () => {
+            const rec = await check("verification-status", "getVerificationStatus", [], { reply: { status: -5 } });
+            assert.equal(rec.own.requests[0].params, null);
+        });
+
+        it("sendVerificationMessage: POST {uid, groupName, type}, the own id as text", async () => {
+            const what = { groupName: "Fake group", purpose: "UPGRADE_COMMUNITY" };
+            const rec = await check("verification-message", "sendVerificationMessage", [what], { reply: {} });
+            assert.equal(rec.own.requests.length, 1);
+            assert.equal(rec.own.requests[0].params.uid, FAKE.ownId);
+        });
+
         it("getListDevice: GET {aext}/api/devices/linked {imei}", async () => {
             const rec = await check("devices", "getListDevice", [], { reply: { devices: [] } });
             assert.equal(rec.own.requests[0].service, "aext");
@@ -303,6 +315,8 @@ describe("wire: profile (src/zalo/api/profile.js)", () => {
         const CALLS = [
             ["changeAccountAvatar", [IMAGE_PATH]],
             ["updateProfileBio", ["x"]],
+            ["getVerificationStatus", []],
+            ["sendVerificationMessage", [{ groupName: "Fake group", purpose: "UPGRADE_COMMUNITY" }]],
             ["updateProfile", [{ profile: { name: "N", dob: "2000-01-01", gender: 0 } }]],
             ["getSettings", []],
             ["updateSettings", ["view_birthday", 1]],
@@ -344,8 +358,10 @@ describe("wire: profile (src/zalo/api/profile.js)", () => {
                 "getFullAvatar",
                 "getListDevice",
                 "getSettings",
+                "getVerificationStatus",
                 "lostFocus",
                 "reuseAvatar",
+                "sendVerificationMessage",
                 "updateActiveStatus",
                 "updateLang",
                 "updateProfile",

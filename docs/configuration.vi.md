@@ -578,6 +578,11 @@ nhiều tin là một lần gọi: chỉ tin đầu tới người xử lý, kè
 Gửi lại cùng `clientId` thì không gửi gì và không gọi ai, và tin đầu giữ nguyên là tin của ai, dù lần gửi lại có kèm cờ
 hay không. Trong cuộc trò chuyện của Zalo Bot, cờ này không thay đổi gì.
 
+`zalo_group` `upgrade_community` (nâng cấp nhóm lên cộng đồng, không hoàn tác được) và `verify_message` (Zalo gửi cho chủ
+tài khoản tin nhắn để định danh tài khoản) cần cùng cờ và cùng loại thông tin xác thực đó. Thiếu thì bị từ chối
+(`ONLY_THE_OWNER`), dù có `confirm` hay không và ở mọi chế độ xác nhận: không agent hay ứng dụng nào làm được hai việc này.
+CLI có cả hai, kèm `--yes`.
+
 **`routing.myDocuments`** (tài khoản) `{handler: "companion" | "routes" | "agent:<slug>", words: [...]}`: tin của chủ
 trong My Documents đi đâu. My Documents cũng là thư mục ghi chú và tệp của chủ, nên khi có khóa này chỉ tin được gắn thẻ
 mới tới agent: với handler là một agent, đúng các cách gọi agent đó ở nơi khác: `@` ở vị trí gọi và `#` ở bất

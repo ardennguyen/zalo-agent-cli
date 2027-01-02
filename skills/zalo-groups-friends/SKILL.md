@@ -16,11 +16,13 @@ Every tool here takes an `action` (the CLI subcommand's name with `_` for `-`) a
 ## What is guarded
 
 These are asked about first and take `dryRun` / `confirm` / `ticket` (see the zalo-guarded-actions skill):
-- `zalo_group`: `leave`, `remove_member`, `remove_admin`, `transfer_owner`, `block_member`, `upgrade_community`, `disperse`, `disable_link`, and `settings` when it turns join approval off;
+- `zalo_group`: `leave`, `remove_member`, `remove_admin`, `transfer_owner`, `block_member`, `disperse`, `disable_link`, and `settings` when it turns join approval off;
 - `zalo_friend`: `reject`, `undo`, `remove`, `block`;
 - `zalo_conversation`: `unhide`, `hidden_pin_reset`, `delete`, `forget`;
 - `zalo_label`: `delete`, and `update` when the new list drops a label;
 - `zalo_poll` `lock`, `zalo_reminder` `remove`, `zalo_note` `remove`.
+
+Making a community of a group, and the message to verify the account for it, are the owner's alone: you are refused even with `confirm`. Tell the owner to do it in Zalo or in their chat client; `community_check` says whether it would work.
 
 ## Patterns
 

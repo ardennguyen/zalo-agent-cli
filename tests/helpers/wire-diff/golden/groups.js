@@ -749,6 +749,41 @@ export default {
             },
         },
     },
+    getCommunityQuota: {
+        requests: [
+            {
+                method: "GET",
+                service: "group",
+                path: "/api/group/quota/community",
+                queryOrder: ["zpw_ver", "zpw_type", "params"],
+                query: {
+                    zpw_ver: "700",
+                    zpw_type: "30",
+                },
+                params: {
+                    language: "vi",
+                    grId: "9000000000000000001",
+                },
+                paramsOrder: ["language", "grId"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: null,
+                formOrder: null,
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {
+            canUpgr: 1,
+        },
+    },
     getGroupBlockedMember: {
         requests: [
             {
@@ -789,6 +824,51 @@ export default {
                 },
             ],
             has_more: 0,
+        },
+    },
+    getGroupMemberPage: {
+        requests: [
+            {
+                method: "GET",
+                service: "group",
+                path: "/api/group/getgi/v2",
+                queryOrder: ["zpw_ver", "zpw_type", "params"],
+                query: {
+                    zpw_ver: "700",
+                    zpw_type: "30",
+                },
+                params: {
+                    grid: "9000000000000000001",
+                    avatar_size: 160,
+                    member_avatar_size: 160,
+                    mpage: 1,
+                    mcount: 100,
+                    imei: "00000000-0000-4000-8000-00000000fake-0123456789abcdef0123456789abcdef",
+                },
+                paramsOrder: ["grid", "avatar_size", "member_avatar_size", "mpage", "mcount", "imei"],
+                headers: {
+                    accept: "application/json, text/plain, */*",
+                    "accept-language": "en-US,en;q=0.9",
+                    cookie: "wire=fake-w",
+                    origin: "https://chat.zalo.me",
+                    referer: "https://chat.zalo.me/",
+                    "user-agent": "Mozilla/5.0 (offline test)",
+                },
+                form: null,
+                formOrder: null,
+                parts: null,
+                body: null,
+            },
+        ],
+        error: null,
+        result: {
+            admins: [],
+            currentMems: [
+                {
+                    id: "8000000000000000001",
+                },
+            ],
+            hasMoreMember: 0,
         },
     },
     "getGroupBlockedMember/page": {

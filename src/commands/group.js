@@ -11,6 +11,12 @@ import { getGroupHistory } from "../zalo/custom/group-history.js";
 import { fetchMemberNames, groupMemberUids, memberRole, MEMBER_BATCH } from "../core/group-members.js";
 import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
 import { addMemberReasons, groupAdminError, joinInvitation } from "../core/group-admin.js";
+import {
+    communityCheck,
+    sendVerificationMessage,
+    upgradeToCommunity,
+    verificationStatus,
+} from "../core/community-upgrade.js";
 import { aliasFirst, ensureAliases, nameFor, personNameFields, senderNameFields } from "../core/contact-names.js";
 import { success, error, info, warning, output } from "../utils/output.js";
 import { parseIntOption, parseIntAtLeast } from "../utils/parse-options.js";
@@ -264,6 +270,8 @@ export function registerGroupCommands(program) {
                 openActiveCache(); // a disbanded group found here is recorded (src/core/group-exit.js)
                 const group = await groupMemberUids(getApi(), groupId);
                 const { uids: memberUids, totalMember } = group;
+                if (group.found && !group.complete)
+                    warning(`Zalo lists ${memberUids.length} of the ${totalMember} members to this account`);
                 // This account's ids for its members: the commands that follow with one are not refused (known-ids.js).
                 recordCliKnownIds(memberUids);
                 if (opts.details) {
@@ -424,13 +432,66 @@ export function registerGroupCommands(program) {
 
     group
         .command("upgrade-community <groupId>")
-        .description("Upgrade a group to Zalo Community (requires verified 18+ account)")
+        .description(
+            "Upgrade a group to Zalo Community (requires verified 18+ account); it cannot become a group again",
+        )
         .action(async (groupId) => {
             try {
-                const result = await getApi().upgradeGroupToCommunity(groupId);
+                const api = getApi();
+                const result = await upgradeToCommunity(api, { groupId, ownId: String(api.getOwnId()) });
                 output(result, program.opts().json, () => success("Group upgraded to community"));
             } catch (e) {
-                error(`Upgrade failed: ${groupAdminError(e)}`);
+                error(`Upgrade failed: ${communityReason(e)}`);
+            }
+        });
+
+    group
+        .command("community-check <groupId>")
+        .description("Whether Zalo would make this group a community now, and if not why (changes nothing)")
+        .action(async (groupId) => {
+            try {
+                const api = getApi();
+                const check = await communityCheck(api, { groupId, ownId: String(api.getOwnId()) });
+                output(check, program.opts().json, () => {
+                    if (check.allowed) success("This group can become a community");
+                    else warning(`Not now: ${check.reason}${check.zaloMessage ? ` (${check.zaloMessage})` : ""}`);
+                    if (check.owned !== undefined)
+                        info(`Communities owned: ${check.owned}${check.ownedMax ? ` of ${check.ownedMax}` : ""}`);
+                    if (check.verification) info(`Account verification: ${check.verification.state}`);
+                    for (const r of check.notRead ?? []) warning(`Could not read ${r.what}: ${r.reason}`);
+                });
+            } catch (e) {
+                error(`Check failed: ${communityReason(e)}`);
+            }
+        });
+
+    group
+        .command("verify-status")
+        .description("Whether Zalo has verified this account, as owning a community asks for")
+        .action(async () => {
+            try {
+                const api = getApi();
+                const result = await verificationStatus(api, String(api.getOwnId()));
+                output(result, program.opts().json, () => info(`Account verification: ${result.state}`));
+            } catch (e) {
+                error(`Get verification status failed: ${e.message}`);
+            }
+        });
+
+    group
+        .command("verify-message <groupId>")
+        .description("Have Zalo send you the message to verify your account with, for a group you own (a real message)")
+        .action(async (groupId) => {
+            try {
+                const api = getApi();
+                const result = await sendVerificationMessage(api, { groupId, ownId: String(api.getOwnId()) });
+                output(result, program.opts().json, () =>
+                    result.sent
+                        ? success("Message sent: open Zalo on your phone and verify the account in it")
+                        : info("This account is verified already; nothing was sent"),
+                );
+            } catch (e) {
+                error(`Verification message failed: ${communityReason(e)}`);
             }
         });
 
@@ -966,6 +1027,7 @@ export function registerGroupCommands(program) {
         target: (groupId, userId) => ({ groupId, userId }),
     });
     guardSubcommand(group, "upgrade-community", "group.upgradeCommunity", { target: (groupId) => ({ groupId }) });
+    guardSubcommand(group, "verify-message", "group.verifyMessage", { target: (groupId) => ({ groupId }) });
     guardSubcommand(group, "block-member", "group.blockMember", {
         target: (groupId, userIds) => ({ groupId, userIds }),
     });
@@ -977,6 +1039,13 @@ export function registerGroupCommands(program) {
         target: (groupId, opts) => ({ groupId, approvalOff: opts.joinAppr === false }),
         when: (target) => target.approvalOff,
     });
+}
+
+/** Why an upgrade or a verification message did not happen, with Zalo's sentence and when to ask again. */
+function communityReason(e) {
+    const said = e.zaloMessage && !e.message.includes(e.zaloMessage) ? ` ("${e.zaloMessage}")` : "";
+    const next = e.retryAt ? `; the next one is allowed at ${new Date(e.retryAt).toISOString()}` : "";
+    return `${e.message}${said}${next}`;
 }
 
 /**

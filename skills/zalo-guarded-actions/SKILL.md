@@ -12,7 +12,9 @@ Actions Zalo asks about before doing them are guarded. They take three extra inp
 
 ## Which actions
 
-`zalo_undo`, `zalo_delete_message`, every real `zalo_write`, and these actions: `zalo_group` `leave`, `remove_member`, `remove_admin`, `transfer_owner`, `block_member`, `upgrade_community`, `disperse`, `disable_link` (and `settings` turning join approval off); `zalo_friend` `reject`, `undo`, `remove`, `block`; `zalo_conversation` `unhide`, `hidden_pin_reset`, `delete`, `forget`; `zalo_reminder` `remove`; `zalo_note` `remove`; `zalo_poll` `lock`; `zalo_label` `delete` (and an `update` that drops a label); `zalo_catalog` `delete`, `delete_product`; `zalo_bank` `remove`; `zalo_auto_reply` `delete`; `zalo_quick_message` `remove`; `zalo_profile` `delete_avatar`, `presence_resume`; `zalo_cloud` `apply`; guarded `zalo_official` commands (deletions, `oa purchase confirm-order`, `oa call consent-request`). `dryRun` on an unguarded action is refused.
+`zalo_undo`, `zalo_delete_message`, every real `zalo_write`, and these actions: `zalo_group` `leave`, `remove_member`, `remove_admin`, `transfer_owner`, `block_member`, `disperse`, `disable_link` (and `settings` turning join approval off); `zalo_friend` `reject`, `undo`, `remove`, `block`; `zalo_conversation` `unhide`, `hidden_pin_reset`, `delete`, `forget`; `zalo_reminder` `remove`; `zalo_note` `remove`; `zalo_poll` `lock`; `zalo_label` `delete` (and an `update` that drops a label); `zalo_catalog` `delete`, `delete_product`; `zalo_bank` `remove`; `zalo_auto_reply` `delete`; `zalo_quick_message` `remove`; `zalo_profile` `delete_avatar`, `presence_resume`; `zalo_cloud` `apply`; guarded `zalo_official` commands (deletions, `oa purchase confirm-order`, `oa call consent-request`). `dryRun` on an unguarded action is refused.
+
+`zalo_group` `upgrade_community` and `verify_message` are not for you, confirmed or not: the owner does them in Zalo or their chat client.
 
 ## Ask the user once, then follow the answer
 

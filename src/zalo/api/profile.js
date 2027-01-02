@@ -73,6 +73,29 @@ export const PROFILE_STATUS = Object.freeze({
     reply: "session",
 });
 
+/** `GET {profile}/api/social/profile/verification/status`, no params: whether Zalo verified the account. */
+export const VERIFICATION_STATUS = Object.freeze({
+    host: "profile",
+    path: "/api/social/profile/verification/status",
+    cmd: 12150,
+    method: "get",
+    body: () => null,
+    reply: "session",
+});
+
+/**
+ * `POST {profile}/api/social/ekyc/push-oa`: Zalo sends the account's owner a message to verify the account with.
+ * `type` says what for: UPGRADE_COMMUNITY, ADD_COMMUNITY_MEMBER or CREATE_COMMUNITY.
+ */
+export const VERIFICATION_MESSAGE = Object.freeze({
+    host: "profile",
+    path: "/api/social/ekyc/push-oa",
+    cmd: 12151,
+    method: "post",
+    body: (a, ctx) => ({ uid: String(ctx.uid), groupName: a.groupName, type: a.purpose }),
+    reply: "session",
+});
+
 /** `POST {profile}/api/social/profile/update` (updateProfileMe, 12075). */
 export const PROFILE_UPDATE = Object.freeze({
     host: "profile",
@@ -268,6 +291,22 @@ export function profileMethods(s) {
          * @returns {Promise<object>}
          */
         updateProfileBio: (status) => s.call(PROFILE_STATUS, { status }),
+
+        /**
+         * Whether Zalo verified the account: 1 verified, a number below 0 not (src/core/community-upgrade.js).
+         *
+         * @returns {Promise<{status: number}>}
+         */
+        getVerificationStatus: () => s.call(VERIFICATION_STATUS, {}),
+
+        /**
+         * Have Zalo send the account's owner a message to verify the account with: a real message, for a person to ask for.
+         *
+         * @param {{groupName?: string|null, purpose: string}} what - the group named in it, and what it is for
+         * @returns {Promise<unknown>}
+         */
+        sendVerificationMessage: ({ groupName = null, purpose }) =>
+            s.call(VERIFICATION_MESSAGE, { groupName, purpose }),
 
         /**
          * Change the account's name, birthday and gender (all three are required by Zalo), and for a business

@@ -170,6 +170,18 @@ export function isCommunity(groupId) {
     return held ? isCommunityOf(held.type, held.total) : false;
 }
 
+/**
+ * Whether a group is a community this account owns, by the last read or event.
+ *
+ * @param {string} groupId
+ * @param {string} ownId
+ * @returns {boolean|null} null when the group was not read
+ */
+export function knownOwned(groupId, ownId) {
+    const held = current().get(String(groupId));
+    return held ? held.creatorId === String(ownId) && isCommunityOf(held.type, held.total) : null;
+}
+
 /** Every group read, with the ids of all its members known. @returns {[string, Set<string>][]} */
 export const groupsWithMembers = () => [...current()].map(([id, g]) => [id, g.members]);
 

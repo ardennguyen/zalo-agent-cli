@@ -30,7 +30,7 @@ import {
     QUICK_MESSAGE_ACTIONS,
 } from "../../src/mcp/actions-business.js";
 import { CLOUD_ACTIONS, LINK_ACTIONS, STICKER_ACTIONS } from "../../src/mcp/actions-media.js";
-import { FRIEND_EXTRA_ACTIONS, GROUP_EXTRA_ACTIONS } from "../../src/mcp/actions-social.js";
+import { FRIEND_EXTRA_ACTIONS, GROUP_EXTRA_ACTIONS, PERSONS_ONLY } from "../../src/mcp/actions-social.js";
 import { resetHiddenChatsRegistry } from "../../src/core/hidden-chats.js";
 import { SecurePage, setSecurePage } from "../../src/core/secure-page.js";
 import { createMcpStageRunners } from "../../src/mcp/sync-stages.js";
@@ -359,7 +359,8 @@ const HAPPY = {
         ["block_member", { groupId: GROUP, userIds: [PEER], confirm: true }, "addGroupBlockedMember"],
         ["unblock_member", { groupId: GROUP, userIds: [PEER] }, "removeGroupBlockedMember"],
         ["blocked", { groupId: GROUP }, "getGroupBlockedMember"],
-        ["upgrade_community", { groupId: GROUP, confirm: true }, "upgradeGroupToCommunity"],
+        ["community_check", { groupId: GROUP }, "getVerificationStatus", { getGroupInfo: ownedGroup }],
+        ["verify_status", {}, "getVerificationStatus"],
         ["settings", { groupId: GROUP, settings: { lockCreatePoll: true } }, "http", { getGroupInfo: groupSetting }],
         // Only the owner disbands: the group is read first and this account owns it.
         ["disperse", { groupId: GROUP, confirm: true }, "disperseGroup", { getGroupInfo: ownedGroup }],
@@ -412,9 +413,12 @@ describe("action tools: the tests cover every action", () => {
     it("every tool: a happy path for each of its actions", () => {
         const uncovered = Object.entries(TABLES).flatMap(([tool, table]) => {
             const covered = new Set((HAPPY[tool] ?? []).map(([action]) => action));
-            return Object.keys(table)
-                .filter((a) => !covered.has(a))
-                .map((a) => `${tool} ${a}`);
+            return (
+                Object.keys(table)
+                    // Only a person takes these, not this server's caller: tests/unit/community-upgrade.test.js.
+                    .filter((a) => !covered.has(a) && !PERSONS_ONLY.includes(a))
+                    .map((a) => `${tool} ${a}`)
+            );
         });
         assert.deepEqual(uncovered, [], "actions without a happy path here");
     });
@@ -500,13 +504,15 @@ describe("guarded actions", () => {
     it("cover every GUARDS entry these action tables serve (settings has its own test below)", () => {
         const tested = new Set([...GUARDED.map(([t, a]) => `${t} ${a}`), "zalo_group settings"]);
         const served = Object.entries(TABLES).flatMap(([tool, table]) =>
-            Object.keys(table).map((action) => `${tool} ${action}`),
+            Object.keys(table)
+                .filter((action) => !PERSONS_ONLY.includes(action))
+                .map((action) => `${tool} ${action}`),
         );
         const want = Object.values(GUARDS)
             .map((g) => g.mcp)
             .filter((m) => served.includes(m));
         assert.deepEqual([...tested].sort(), want.sort());
-        assert.equal(want.length, 21);
+        assert.equal(want.length, 20);
     });
 
     for (const [tool, action, args, answers, config] of GUARDED) {

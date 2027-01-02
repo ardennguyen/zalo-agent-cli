@@ -8,6 +8,13 @@ import { assertWithin } from "../core/account-limits.js";
 import { nameFor, personNameFields } from "../core/contact-names.js";
 import { z } from "zod";
 import { getInviteBoxInfo } from "../zalo/custom/group-invite.js";
+import {
+    CommunityError,
+    communityCheck,
+    sendVerificationMessage,
+    upgradeToCommunity,
+    verificationStatus,
+} from "../core/community-upgrade.js";
 import { groupAdminError, joinInvitation } from "../core/group-admin.js";
 import { allGroupBlocked, allInviteBoxes, groupLinkInfoAll, inviteInfoAll } from "../core/list-all.js";
 import { applyGroupSettingChanges } from "../zalo/custom/group-settings.js";
@@ -41,6 +48,25 @@ const RETIRED_404 = {
 
 /** A 404 from a retired endpoint, said plainly. */
 const retired = (which) => (e) => (/404/.test(e.message) ? `${e.message}. ${RETIRED_404[which]}` : undefined);
+
+/** What a chat client reads of a {@link CommunityError}, beside its text. */
+function communityFailure(e) {
+    if (!(e instanceof CommunityError)) return undefined;
+    const { code, zaloMessage, zaloCode, retryAt } = e;
+    return {
+        error: e.message,
+        reason: code,
+        ...(zaloCode !== null && { code: zaloCode }),
+        ...(zaloMessage && { zaloMessage }),
+        ...(retryAt !== null && { retryAt }),
+    };
+}
+
+/**
+ * zalo_group's actions only a person takes: an upgrade cannot be undone, and the verification message is a real one to
+ * the account's owner. No agent and no app's connection takes them, whatever it confirms (src/mcp/mcp-tools.js).
+ */
+export const PERSONS_ONLY = Object.freeze(["upgrade_community", "verify_message"]);
 
 // --- zalo_friend ---
 
@@ -306,14 +332,29 @@ export const GROUP_EXTRA_ACTIONS = {
             };
         },
     },
+    // What Zalo looks at before an upgrade. Changes nothing.
+    community_check: {
+        needs: ["groupId"],
+        run: (a, { api }) => communityCheck(api, { groupId: a.groupId, ownId: ownOf(api) }),
+    },
+    verify_status: {
+        run: (_a, { api }) => verificationStatus(api, ownOf(api)),
+    },
+    // These two are a person's (PERSONS_ONLY below): an agent is refused before the guard.
     upgrade_community: {
         needs: ["groupId"],
         guard: (a) => ({ key: "group.upgradeCommunity", target: { groupId: a.groupId } }),
         async run(a, { api }) {
-            await api.upgradeGroupToCommunity(a.groupId);
+            await upgradeToCommunity(api, { groupId: a.groupId, ownId: ownOf(api) });
             return { success: true, groupId: a.groupId };
         },
-        fail: groupAdminError,
+        failFields: communityFailure,
+    },
+    verify_message: {
+        needs: ["groupId"],
+        guard: (a) => ({ key: "group.verifyMessage", target: { groupId: a.groupId } }),
+        run: (a, { api }) => sendVerificationMessage(api, { groupId: a.groupId, ownId: ownOf(api) }),
+        failFields: communityFailure,
     },
     settings: {
         needs: ["groupId", "settings"],
@@ -526,5 +567,9 @@ export const GROUP_EXTRA_INPUTS = {
     page: z.number().int().min(1).max(9999).optional().describe("This page only (lists)"),
     limit: z.number().int().min(1).max(200).optional().describe("Page size (blocked 50, invite_info 10)"),
     details: z.boolean().optional().describe("info, blocked, invite_boxes, pending: more fields"),
+    typedByOwner: z
+        .boolean()
+        .optional()
+        .describe("upgrade_community, verify_message: for a chat client, the owner pressed it there"),
     blockFutureInvites: z.boolean().optional().describe("delete_invite: refuse future invites"),
 };

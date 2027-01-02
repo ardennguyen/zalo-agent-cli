@@ -5700,7 +5700,7 @@ export function registerTools(
         {
             title: "Zalo Groups",
             description:
-                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
+                "Groups (members: zalo_get_group_members). Read-only: info, blocked, pending, link_info, link_preview, invite_boxes, invite_info, members_info. The others change something; guarded (`dryRun`, `confirm`): leave, remove_member, remove_admin, transfer_owner, block_member, upgrade_community, disperse, disable_link, settings turning join approval off. An owner leaves with `newOwner` or `randomOwner`.",
             inputSchema: z
                 .object({
                     action: z

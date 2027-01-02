@@ -965,6 +965,7 @@ export function registerGroupCommands(program) {
     guardSubcommand(group, "transfer-owner", "group.transferOwner", {
         target: (groupId, userId) => ({ groupId, userId }),
     });
+    guardSubcommand(group, "upgrade-community", "group.upgradeCommunity", { target: (groupId) => ({ groupId }) });
     guardSubcommand(group, "block-member", "group.blockMember", {
         target: (groupId, userIds) => ({ groupId, userIds }),
     });

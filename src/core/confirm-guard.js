@@ -83,6 +83,12 @@ export const GUARDS = Object.freeze({
         irreversible: true,
         what: (t) => `make ${t.userId} the owner of group ${t.groupId}; this account stops being its owner`,
     },
+    "group.upgradeCommunity": {
+        cli: "group upgrade-community",
+        mcp: "zalo_group upgrade_community",
+        irreversible: true,
+        what: (t) => `make group ${t.groupId} a community; it cannot become a group again`,
+    },
     "group.disperse": {
         cli: "group disperse",
         mcp: "zalo_group disperse",

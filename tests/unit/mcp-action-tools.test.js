@@ -359,7 +359,7 @@ const HAPPY = {
         ["block_member", { groupId: GROUP, userIds: [PEER], confirm: true }, "addGroupBlockedMember"],
         ["unblock_member", { groupId: GROUP, userIds: [PEER] }, "removeGroupBlockedMember"],
         ["blocked", { groupId: GROUP }, "getGroupBlockedMember"],
-        ["upgrade_community", { groupId: GROUP }, "upgradeGroupToCommunity"],
+        ["upgrade_community", { groupId: GROUP, confirm: true }, "upgradeGroupToCommunity"],
         ["settings", { groupId: GROUP, settings: { lockCreatePoll: true } }, "http", { getGroupInfo: groupSetting }],
         // Only the owner disbands: the group is read first and this account owns it.
         ["disperse", { groupId: GROUP, confirm: true }, "disperseGroup", { getGroupInfo: ownedGroup }],
@@ -506,7 +506,7 @@ describe("guarded actions", () => {
             .map((g) => g.mcp)
             .filter((m) => served.includes(m));
         assert.deepEqual([...tested].sort(), want.sort());
-        assert.equal(want.length, 20);
+        assert.equal(want.length, 21);
     });
 
     for (const [tool, action, args, answers, config] of GUARDED) {

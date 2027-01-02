@@ -308,6 +308,7 @@ export const GROUP_EXTRA_ACTIONS = {
     },
     upgrade_community: {
         needs: ["groupId"],
+        guard: (a) => ({ key: "group.upgradeCommunity", target: { groupId: a.groupId } }),
         async run(a, { api }) {
             await api.upgradeGroupToCommunity(a.groupId);
             return { success: true, groupId: a.groupId };
